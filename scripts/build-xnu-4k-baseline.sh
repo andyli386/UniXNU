@@ -35,7 +35,14 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = hw10 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = hw11 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzz-thor-vm-hw11-large-grid-3x.patch"
+    grep -q 'THOR_GRID_FB_PAGES 315U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -q 'THOR_GRID_TILE_HEIGHT 42U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -q 'THOR_GRID_TILE_STEP_Y 54U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -q 'THOR_GRID_L3_START 0U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -q 'thor_vm_grid_stage(9U' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = hw10 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzz-thor-vm-hw10-grid-4x4-fivechecks.patch"
     grep -q 'thor_vm_grid_stage(4U' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
     grep -q 'thor_vm_grid_stage(9U' .cache/xnu-work/osfmk/arm64/arm_vm_init.c

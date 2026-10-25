@@ -1,0 +1,127 @@
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -581,24 +581,30 @@
+ /* HW07: only 14 rows (y106..119, 20 physical pages) in the proven
+  * framebuffer y64..127 window. Reuse a known empty TTBR1 L3 table.
+  * No extra allocation or persistent framebuffer mapping. */
+-/* HW10 telemetry grid: 4 columns x 4 rows inside the already owned
+- * framebuffer y64..127 window (90 existing 4KiB pages). The photo's
+- * previous bands were too close to disambiguate. Each tile is isolated
+- * by 24-pixel horizontal gutters and 2-pixel vertical gutters.
+- * TTBR1 entries 384..473 are verified empty; legacy HW07 alias entries
+- * 480..499 stay unchanged for conservative old guard compatibility. */
++/* HW11 enhanced telemetry grid: 4 columns x 4 rows, triple vertical tile
++ * height and larger gutters. The physically verified GOP framebuffer is
++ * B8000000, pitch 1440, at least 3200 rows (UEFI 1440x3200 contract).
++ *
++ * This experiment owns ONLY physical y64..287, precisely 224 scanlines:
++ * 224*1440*4 = 315*4096 bytes, within the full GOP framebuffer range.
++ * The high TTBR1 L3 (verified all-zero before insertion) uses indexes
++ * 0..314; legacy HW07 indexes 480..499 remain unchanged. No new page
++ * tables, no 64-MiB DRAM grant increase. UEFI HUD is moved to y>=320.
++ *
++ * Tile is 328x42 px, 24px horizontal and 12px vertical gutters.
++ * 16 independently remembered tiles never overlap or overwrite another. */
+ #define THOR_GRID_FB_START 0xb805a000ULL
+-#define THOR_GRID_FB_END 0xb80b4000ULL
+-#define THOR_GRID_FB_PAGES 90U
+-#define THOR_GRID_L3_START 384U
+-#define THOR_GRID_ALIAS (LOW_GLOBAL_BASE_ADDRESS + (384ULL << 12))
+-#define THOR_GRID_TOTAL_PIXELS (64U * 1440U)
++#define THOR_GRID_FB_END 0xb8195000ULL
++#define THOR_GRID_FB_PAGES 315U
++#define THOR_GRID_L3_START 0U
++#define THOR_GRID_ALIAS (LOW_GLOBAL_BASE_ADDRESS + (0ULL << 12))
++#define THOR_GRID_TOTAL_PIXELS (224U * 1440U)
+ #define THOR_GRID_TILE_WIDTH 328U
+-#define THOR_GRID_TILE_HEIGHT 14U
++#define THOR_GRID_TILE_HEIGHT 42U
+ #define THOR_GRID_TILE_STEP_X 352U
+-#define THOR_GRID_TILE_STEP_Y 16U
++#define THOR_GRID_TILE_STEP_Y 54U
+ #define THOR_GRID_TILE_X0 16U
+-#define THOR_GRID_TILE_Y0 1U
++#define THOR_GRID_TILE_Y0 8U
+ static volatile uint32_t gThorGridReady;
+ static volatile uint32_t gThorGridMask;
+ 
+@@ -626,8 +632,9 @@
+ }
+ 
+ /* High-address-only display. Early low framebuffer bands are kept until
+- * grid mapping is known good, then cleared. After TTBR0 invalidation there
+- * is no fallback to the low address. Distinct cell coordinates are stable:
++ * enlarged grid mapping is known good, then cleared. After TTBR0 invalidation
++ * there is no fallback to a low address. Independent large cells remain
++ * visible if the next boundary resets. Distinct cell coordinates are stable:
+  *
+  *      00 01 02 03
+  *      04 05 06 07
+@@ -650,7 +657,7 @@
+     x = THOR_GRID_TILE_X0 + col * THOR_GRID_TILE_STEP_X;
+     y = THOR_GRID_TILE_Y0 + row * THOR_GRID_TILE_STEP_Y;
+     if (x + THOR_GRID_TILE_WIDTH > 1440U ||
+-        y + THOR_GRID_TILE_HEIGHT > 64U)
++        y + THOR_GRID_TILE_HEIGHT > 224U)
+         thor_entry09_reset();
+     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+     if (((ctr >> 16) & 15ULL) > 10ULL) thor_entry09_reset();
+@@ -689,11 +696,11 @@
+     if (gThorGridReady || gThorGridMask ||
+         THOR_GRID_FB_END - THOR_GRID_FB_START !=
+             THOR_GRID_FB_PAGES * ARM_PGBYTES ||
+-        THOR_GRID_L3_START + THOR_GRID_FB_PAGES > 480U ||
++        THOR_GRID_L3_START + THOR_GRID_FB_PAGES > 384U ||
+         THOR_GRID_TILE_X0 + 3U * THOR_GRID_TILE_STEP_X +
+             THOR_GRID_TILE_WIDTH > 1440U ||
+         THOR_GRID_TILE_Y0 + 3U * THOR_GRID_TILE_STEP_Y +
+-            THOR_GRID_TILE_HEIGHT > 64U)
++            THOR_GRID_TILE_HEIGHT > 224U)
+         thor_entry09_reset();
+     gThorGridReady = 1;
+     /* Clear stale narrow status bars through the verified high alias. */
+@@ -743,9 +750,12 @@
+         ((mair >> (8 * CACHE_ATTRINDX_WRITETHRU)) & 0xff) != 0xbbULL ||
+         gThorHw07L3 != NULL || gThorGridReady || gThorGridMask ||
+         THOR_GRID_FB_START != 0xb805a000ULL ||
+-        THOR_GRID_FB_END != 0xb80b4000ULL ||
++        THOR_GRID_FB_END != 0xb8195000ULL ||
++        THOR_GRID_FB_END > 0xb8000000ULL + (1440ULL * 3200ULL * 4ULL) ||
+         THOR_GRID_FB_END - THOR_GRID_FB_START !=
+             THOR_GRID_FB_PAGES * ARM_PGBYTES ||
++        THOR_GRID_L3_START != 0U ||
++        THOR_GRID_L3_START + THOR_GRID_FB_PAGES > 384U ||
+         THOR_GRID_L3_START + THOR_GRID_FB_PAGES > THOR_HW07_L3_START ||
+         (THOR_GRID_ALIAS >> 48) != 0xffffULL ||
+         THOR_HW07_FB_END - THOR_HW07_FB_START !=
+@@ -760,8 +770,9 @@
+         pa = THOR_HW07_FB_START + i * ARM_PGBYTES;
+         if (!thor_hw07_writable_pa(pa,pa)) thor_entry09_fail();
+     }
+-    /* Existing 90-page original low framebuffer mapping must cover EVERY
+-     * physical page before the high alias is ever installed. */
++    /* UEFI GOP reports framebuffer B8000000+1440*3200*4, and existing low
++     * framebuffer translations must permit writable access to EACH of these
++     * new 315 pages. Any failed translation stops BEFORE TTBR0 retirement. */
+     for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; ++i) {
+         pa = THOR_GRID_FB_START + i * ARM_PGBYTES;
+         if (!thor_hw07_writable_pa(pa, pa)) thor_entry09_fail();
+@@ -800,7 +811,8 @@
+     for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
+         l3[THOR_HW07_L3_START + i] =
+             (THOR_HW07_FB_START + i * ARM_PGBYTES) | leaf_flags;
+-    /* Independent high-VA matrix alias, no new table allocation. */
++    /* Independent enlarged high-VA matrix alias in previously zero L3
++     * slots 0..314, no new table allocation, no overlap with 480..499. */
+     for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; ++i)
+         l3[THOR_GRID_L3_START + i] =
+             (THOR_GRID_FB_START + i * ARM_PGBYTES) | leaf_flags;
+@@ -817,7 +829,7 @@
+                 THOR_GRID_FB_START + i * ARM_PGBYTES))
+             thor_entry09_fail();
+     gThorHw07L3 = l3;
+-    thor_vm_grid_init(); /* replaces old narrow bars by a fixed 4x4 board */
++    thor_vm_grid_init(); /* 4x4 x42px rows, 12px gutters, fixed high VA */
+ }
+ 
+ /* NEW magenta evidence band. No low address is accessed by this routine.

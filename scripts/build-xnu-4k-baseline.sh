@@ -35,7 +35,13 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = hw08 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = hw09 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzz-thor-vm-hw09-auxkc-before-pmap.patch"
+    grep -q 'thor_vm_hw09_post_rebind_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    grep -q 'thor_vm_hw09_pre_pmap_gate(args, dynamic_memory_begin)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    grep -q 'if (arm_vm_auxkc_init())' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    ! grep -q 'thor_vm_hw08_post_retire_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = hw08 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzz-thor-vm-hw08-bounded-native-retire.patch"
     grep -q 'thor_vm_hw08_post_retire_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
     grep -q 'thor_vm_hw08_post_retire_gate(boot_args' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c

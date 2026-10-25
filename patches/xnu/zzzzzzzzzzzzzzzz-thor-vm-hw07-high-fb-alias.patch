@@ -1,0 +1,196 @@
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -577,6 +577,156 @@
+      * keeping the original TTBR0 in force for a separately audited proof. */
+ }
+ 
++
++/* HW07: only 14 rows (y106..119, 20 physical pages) in the proven
++ * framebuffer y64..127 window. Reuse a known empty TTBR1 L3 table.
++ * No extra allocation or persistent framebuffer mapping. */
++#define THOR_HW07_FB_START 0xb8095000ULL
++#define THOR_HW07_FB_END 0xb80a9000ULL
++#define THOR_HW07_FB_PIXEL 0xb8095100ULL
++#define THOR_HW07_FB_PAGES 20U
++#define THOR_HW07_L3_START 480U
++#define THOR_HW07_ALIAS (LOW_GLOBAL_BASE_ADDRESS + (480ULL << 12))
++#define THOR_HW07_ALIAS_PIXEL (THOR_HW07_ALIAS + 0x100ULL)
++#define THOR_HW07_WORDS (14U * 1440U)
++static volatile tt_entry_t *gThorHw07L3;
++
++/* PAR validates actual EL1 writable translations without touching VA. */
++static int __attribute__((noinline))
++thor_hw07_writable_pa(uint64_t va, uint64_t pa)
++{
++    uint64_t par;
++    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1"
++                     : "=r"(par) : "r"(va) : "memory");
++    return !(par & 1ULL) &&
++        (par & 0x000ffffffffff000ULL) == (pa & ~0xfffULL) &&
++        ((par >> 7) & 3ULL) == 3ULL &&
++        ((par >> 56) == 0xbbULL || (par >> 56) == 0xbaULL);
++}
++
++/* Called while original TTBR0 still works, after HW04 verified an all-zero
++ * low-global L3 and verified future TTBR1 table allocation ownership. */
++static void __attribute__((noinline))
++thor_vm_hw07_fb_prepare(boot_args *args)
++{
++    uint64_t ttbr0, ttbr1, mair, desc, pa;
++    volatile tt_entry_t *root, *l2, *l3;
++    const uint64_t root_flags = ARM_TTE_VALID | ARM_TTE_TYPE_TABLE |
++        ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA);
++    const uint64_t l2_flags = ARM_TTE_VALID | ARM_TTE_TYPE_TABLE |
++        ARM_DYNAMIC_TABLE_XN;
++    const uint64_t leaf_flags = ARM_PTE_TYPE_VALID | ARM_PTE_AF |
++        ARM_PTE_SH(SH_INNER_MEMORY) |
++        ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITETHRU) |
++        ARM_PTE_AP(AP_RWNA) | ARM_PTE_PNX | ARM_PTE_NX;
++    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
++    __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
++    __asm__ volatile("mrs %0, mair_el1" : "=r"(mair));
++    if (args != thor_entry09_vm_args || kva_active ||
++        gThorEntry09VmReport.status != 1 ||
++        ttbr0 != gThorEntry10OldTTBR0 ||
++        ttbr1 != (cpu_ttep & TTBR_BADDR_MASK) ||
++        ((mair >> (8 * CACHE_ATTRINDX_WRITETHRU)) & 0xff) != 0xbbULL ||
++        gThorHw07L3 != NULL ||
++        THOR_HW07_FB_END - THOR_HW07_FB_START !=
++            THOR_HW07_FB_PAGES * ARM_PGBYTES ||
++        THOR_HW07_FB_START < 0xb805a000ULL ||
++        THOR_HW07_FB_END > 0xb80b4000ULL ||
++        THOR_HW07_L3_START + THOR_HW07_FB_PAGES > 512 ||
++        (THOR_HW07_ALIAS_PIXEL >> 48) != 0xffffULL) {
++        thor_entry09_fail();
++    }
++    for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++) {
++        pa = THOR_HW07_FB_START + i * ARM_PGBYTES;
++        if (!thor_hw07_writable_pa(pa,pa)) thor_entry09_fail();
++    }
++    root = (volatile tt_entry_t *)(uintptr_t)phystokv(cpu_ttep);
++    if (!thor_vm_s1e1r_ok((uint64_t)(uintptr_t)root))
++        thor_entry09_fail();
++    desc = root[L1_TABLE_INDEX(LOW_GLOBAL_BASE_ADDRESS)];
++    if ((desc & ~THOR_ENTRY09_TABLE_PA) != root_flags &&
++        (desc & ~THOR_ENTRY09_TABLE_PA) !=
++            (root_flags | ARM_DYNAMIC_TABLE_XN))
++        thor_entry09_fail();
++    pa = desc & THOR_ENTRY09_TABLE_PA;
++    if (pa < gThorEntry09VmReport.first ||
++        pa >= gThorEntry09VmReport.final_avail)
++        thor_entry09_fail();
++    l2 = (volatile tt_entry_t *)(uintptr_t)phystokv(pa);
++    if (!thor_vm_s1e1r_ok((uint64_t)(uintptr_t)l2))
++        thor_entry09_fail();
++    desc = l2[L2_TABLE_INDEX(LOW_GLOBAL_BASE_ADDRESS)];
++    if ((desc & ~THOR_ENTRY09_TABLE_PA) != l2_flags)
++        thor_entry09_fail();
++    pa = desc & THOR_ENTRY09_TABLE_PA;
++    if (pa < gThorEntry09VmReport.first ||
++        pa >= gThorEntry09VmReport.final_avail ||
++        pa == invalid_ttep || pa == cpu_ttep)
++        thor_entry09_fail();
++    l3 = (volatile tt_entry_t *)(uintptr_t)phystokv(pa);
++    if (!thor_vm_s1e1r_ok((uint64_t)(uintptr_t)l3))
++        thor_entry09_fail();
++    for (uint32_t i = 0; i < 512; i++)
++        if (l3[i] != 0) thor_entry09_fail();
++    if (thor_vm_s1e1r_ok(THOR_HW07_ALIAS_PIXEL))
++        thor_entry09_fail();
++
++    for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
++        l3[THOR_HW07_L3_START + i] =
++            (THOR_HW07_FB_START + i * ARM_PGBYTES) | leaf_flags;
++    __asm__ volatile("dsb ishst" ::: "memory");
++    flush_mmu_tlb();
++    for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
++        if (!thor_hw07_writable_pa(
++                THOR_HW07_ALIAS + i * ARM_PGBYTES,
++                THOR_HW07_FB_START + i * ARM_PGBYTES))
++            thor_entry09_fail();
++    gThorHw07L3 = l3;
++}
++
++/* NEW magenta evidence band. No low address is accessed by this routine.
++ * Called while TTBR0 is the empty root; exception routes are stackless. */
++static void __attribute__((noinline))
++thor_vm_hw07_high_marker(void)
++{
++    volatile uint32_t *pixels = (volatile uint32_t *)(uintptr_t)
++        THOR_HW07_ALIAS_PIXEL;
++    uint64_t ctr, step, first, end;
++    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++    if (((ctr >> 16) & 15ULL) > 10ULL) thor_entry09_reset();
++    step = 4ULL << ((ctr >> 16) & 15ULL);
++    for (uint32_t i = 0; i < THOR_HW07_WORDS; i++)
++        pixels[i] = 0x00ff00ffU;
++    first = THOR_HW07_ALIAS_PIXEL & ~(step - 1ULL);
++    end = THOR_HW07_ALIAS_PIXEL + THOR_HW07_WORDS * sizeof(uint32_t);
++    for (uint64_t va = first; va < end; va += step)
++        __asm__ volatile("dc cvac, %0" : : "r"(va) : "memory");
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
++/* Must run only after original TTBR0 has been restored and verified.
++ * Dismantle temporary low-global PTEs; never leave diagnostic aliases
++ * installed in any later arm_vm_init stage. */
++static void __attribute__((noinline))
++thor_vm_hw07_fb_remove(void)
++{
++    volatile tt_entry_t *l3 = gThorHw07L3;
++    if (l3 == NULL) thor_entry09_fail();
++    for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++) {
++        if ((l3[THOR_HW07_L3_START + i] & THOR_ENTRY09_TABLE_PA) !=
++            THOR_HW07_FB_START + i * ARM_PGBYTES)
++            thor_entry09_fail();
++        l3[THOR_HW07_L3_START + i] = 0;
++    }
++    __asm__ volatile("dsb ishst" ::: "memory");
++    flush_mmu_tlb();
++    if (thor_vm_s1e1r_ok(THOR_HW07_ALIAS_PIXEL) ||
++        thor_vm_s1e1r_ok(THOR_HW07_ALIAS_PIXEL +
++                          THOR_HW07_WORDS * sizeof(uint32_t) - 1))
++        thor_entry09_fail();
++    gThorHw07L3 = NULL;
++}
++
+ /* Controlled EL1 TTBR0 round trip. This test explicitly restores the old
+  * mapping before touching low framebuffer memory, drawing markers, or
+  * entering the visible timed stop. No persistent TTBR0 retirement here.
+@@ -621,9 +771,15 @@
+         thor_vm_s1e1r_ok(0x00000000b805a000ULL) ||
+         !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)&thor_vm_ttbr0_roundtrip_gate) ||
+         !thor_vm_s1e1r_ok(sp) ||
+-        !thor_vm_s1e1r_ok(vbar)) {
++        !thor_vm_s1e1r_ok(vbar) ||
++        !thor_hw07_writable_pa(THOR_HW07_ALIAS_PIXEL,THOR_HW07_FB_PIXEL) ||
++        !thor_hw07_writable_pa(
++            THOR_HW07_ALIAS_PIXEL + THOR_HW07_WORDS * 4U - 1,
++            THOR_HW07_FB_PIXEL + THOR_HW07_WORDS * 4U - 1)) {
+         rejected = 1;
+     }
++    if (!rejected)
++        thor_vm_hw07_high_marker(); /* BEFORE original TTBR0 restoration */
+ 
+     /* Mandatory unconditional restore before any display access. It is
+      * intentionally executed even if a post-switch assertion failed. */
+@@ -640,6 +796,7 @@
+     if (rejected) {
+         thor_entry09_fail();
+     }
++    thor_vm_hw07_fb_remove();
+ 
+     /* WHITE now proves both the transient replacement and old TTBR0
+      * restoration worked, with high kernel code/stack/VBAR still valid.
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2178,7 +2178,8 @@
+ 	thor_entry10_post_ttbr1(args); /* actual TTBR1 register + stack checks; returns */
+ 	thor_vm_pre_ttbr0_retire_probe(args); /* high VBAR switch and readback; returns */
+ 	thor_vm_ttbr0_ready_gate(args); /* mapped zero invalid-root proof; returns */
+-	thor_vm_ttbr0_roundtrip_gate(args); /* swap, flush, verify, restore, white stop */
++	thor_vm_hw07_fb_prepare(args); /* map audited framebuffer to reserved high VA */
++	thor_vm_ttbr0_roundtrip_gate(args); /* draw magenta while invalid; restore & white */
+ #endif
+ 
+ #if XNU_MONITOR

@@ -35,7 +35,11 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzz-thor-vm-ttbr0-roundtrip.patch"
+  if [ "${THOR_VM_STAGE:-hw06}" = hw07 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzz-thor-vm-hw07-high-fb-alias.patch"
+  else
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzz-thor-vm-ttbr0-roundtrip.patch"
+  fi
   test -f "$VERIFY"
   git -C .cache/xnu-work apply --reverse --check "$VERIFY"
   grep -q 'thor_vm_ttbr0_roundtrip_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c

@@ -35,14 +35,20 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = hw07 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = hw08 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzz-thor-vm-hw08-bounded-native-retire.patch"
+    grep -q 'thor_vm_hw08_post_retire_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    grep -q 'thor_vm_hw08_post_retire_gate(boot_args' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    ! grep -q 'thor_vm_ttbr0_roundtrip_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = hw07 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzz-thor-vm-hw07-high-fb-alias.patch"
+    grep -q 'thor_vm_ttbr0_roundtrip_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
   else
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzz-thor-vm-ttbr0-roundtrip.patch"
+    grep -q 'thor_vm_ttbr0_roundtrip_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
   fi
   test -f "$VERIFY"
   git -C .cache/xnu-work apply --reverse --check "$VERIFY"
-  grep -q 'thor_vm_ttbr0_roundtrip_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
   grep -q 'thor_vm_ttbr0_roundtrip_gate(boot_args' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
   echo 'THOR_PREPARED_VM_SOURCE_VERIFIED_NO_PATCH_REPLAY'
 else

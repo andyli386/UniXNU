@@ -1,0 +1,121 @@
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -727,6 +727,89 @@
+     gThorHw07L3 = NULL;
+ }
+ 
++/* HW08 is deliberately bounded: keep the original TTBR0 empty after the
++ * actual XNU arm_vm_init replacement, prove kva_active/table-pointer rebasing,
++ * write a distinct yellow high-VA band, then reset via the stackless PSCI
++ * exception path.  There is NO return to generic VM or low framebuffer. */
++#define THOR_HW08_PIXEL_VA (THOR_HW07_ALIAS_PIXEL + 7U * 1440U * 4U)
++#define THOR_HW08_PIXEL_PA (THOR_HW07_FB_PIXEL + 7U * 1440U * 4U)
++#define THOR_HW08_WORDS (7U * 1440U)
++
++static void __attribute__((noinline))
++thor_hw08_post_retire_marker(void)
++{
++    volatile uint32_t *pixel = (volatile uint32_t *)(uintptr_t)THOR_HW08_PIXEL_VA;
++    uint64_t ctr, step, first, end;
++    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++    if (((ctr >> 16) & 15ULL) > 10ULL) thor_entry09_reset();
++    step = 4ULL << ((ctr >> 16) & 15ULL);
++    for (uint32_t i = 0; i < THOR_HW08_WORDS; i++)
++        pixel[i] = 0x00ffff00U; /* yellow; leaves first seven rows magenta */
++    first = THOR_HW08_PIXEL_VA & ~(step - 1ULL);
++    end = THOR_HW08_PIXEL_VA + THOR_HW08_WORDS * 4U;
++    for (uint64_t va = first; va < end; va += step)
++        __asm__ volatile("dc cvac, %0" : : "r"(va) : "memory");
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
++static void __attribute__((noinline, noreturn))
++thor_vm_hw08_post_retire_gate(boot_args *args)
++{
++    uint64_t ttbr0, ttbr1, vbar, sp, daif;
++    uint64_t freq, start, last, now, stall = 0;
++    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
++    __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
++    __asm__ volatile("mrs %0, vbar_el1" : "=r"(vbar));
++    __asm__ volatile("mrs %0, daif" : "=r"(daif));
++    __asm__ volatile("mov %0, sp" : "=r"(sp));
++    if (args != thor_entry09_vm_args ||
++        !kva_active || gThorEntry09VmReport.status != 1 ||
++        (ttbr0 & TTBR_BADDR_MASK) != (invalid_ttep & TTBR_BADDR_MASK) ||
++        ttbr1 != (cpu_ttep & TTBR_BADDR_MASK) ||
++        vbar != (uint64_t)(uintptr_t)&LowExceptionVectorBase ||
++        (vbar >> 48) != 0xffffULL || (sp >> 48) != 0xffffULL ||
++        (daif & 0x3c0ULL) != 0x3c0ULL ||
++        (uint64_t)(uintptr_t)invalid_tte != gThorEntry09VmReport.aperture ||
++        (uint64_t)(uintptr_t)cpu_tte !=
++            gThorEntry09VmReport.aperture + ARM_PGBYTES ||
++        gThorHw07L3 == NULL ||
++        ((uint64_t)(uintptr_t)gThorHw07L3 >> 48) != 0xffffULL ||
++        thor_vm_s1e1r_ok(gPhysBase) ||
++        thor_vm_s1e1r_ok(0x00000000b805a000ULL) ||
++        !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)&thor_vm_hw08_post_retire_gate) ||
++        !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)cpu_tte) ||
++        !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)invalid_tte) ||
++        !thor_vm_s1e1r_ok(sp) || !thor_vm_s1e1r_ok(vbar) ||
++        !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)gThorHw07L3) ||
++        !thor_hw07_writable_pa(THOR_HW08_PIXEL_VA, THOR_HW08_PIXEL_PA) ||
++        !thor_hw07_writable_pa(
++            THOR_HW08_PIXEL_VA + THOR_HW08_WORDS * 4U - 1,
++            THOR_HW08_PIXEL_PA + THOR_HW08_WORDS * 4U - 1))
++        thor_entry09_reset();
++
++    /* Reaching this marker means native XNU invalid-TTBR0 install, TLB
++     * invalidation, kva_active and both high physmap pointer fixes ran. */
++    thor_hw08_post_retire_marker();
++
++    /* Only high stack and architected counter registers are used after the
++     * real XNU retirement.  Bounded 12s recording interval with anti-stall. */
++    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
++    if (freq != 19200000ULL) thor_entry09_reset();
++    __asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(start));
++    last = start;
++    for (uint32_t i = 0; i < 0x40000000U; i++) {
++        __asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(now));
++        if (now == last) {
++            if (++stall > 4096ULL) break;
++        } else {
++            stall = 0;
++        }
++        if (now - start >= freq * 12ULL) break;
++        last = now;
++    }
++    thor_entry09_reset(); /* Never return to the unvalidated pmap path. */
++}
++
+ /* Controlled EL1 TTBR0 round trip. This test explicitly restores the old
+  * mapping before touching low framebuffer memory, drawing markers, or
+  * entering the visible timed stop. No persistent TTBR0 retirement here.
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2178,8 +2178,7 @@
+ 	thor_entry10_post_ttbr1(args); /* actual TTBR1 register + stack checks; returns */
+ 	thor_vm_pre_ttbr0_retire_probe(args); /* high VBAR switch and readback; returns */
+ 	thor_vm_ttbr0_ready_gate(args); /* mapped zero invalid-root proof; returns */
+-	thor_vm_hw07_fb_prepare(args); /* map audited framebuffer to reserved high VA */
+-	thor_vm_ttbr0_roundtrip_gate(args); /* draw magenta while invalid; restore & white */
++	thor_vm_hw07_fb_prepare(args); /* keep audited high-VA framebuffer through retirement */
+ #endif
+ 
+ #if XNU_MONITOR
+@@ -2189,10 +2188,16 @@
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+ 
+ 	flush_mmu_tlb();
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_vm_hw07_high_marker(); /* visible MAGENTA; real native TTBR0 is already empty */
++#endif
+ 	kva_active = TRUE;
+ 	// global table pointers may need to be different due to physical aperture remapping
+ 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));
+ 	invalid_tte = (tt_entry_t*)(phystokv(invalid_ttep));
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_vm_hw08_post_retire_gate(args); /* YELLOW after pointer fixes; high-only reset */
++#endif
+ 
+ 	// From here on out, we're off the bootstrap translation tables.
+ 

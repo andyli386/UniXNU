@@ -35,7 +35,12 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = hw11 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = hw12 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzz-thor-vm-hw12-unique-coralslot.patch"
+    grep -Fq 'thor_vm_grid_stage(2U, 0x00ff638aU)' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -Fq 'thor_vm_grid_stage(10U, 0x00ffffffU)' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -Fq 'THOR_GRID_TILE_HEIGHT 42U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = hw11 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzz-thor-vm-hw11-large-grid-3x.patch"
     grep -q 'THOR_GRID_FB_PAGES 315U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
     grep -q 'THOR_GRID_TILE_HEIGHT 42U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c

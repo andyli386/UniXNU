@@ -1,0 +1,11 @@
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -721,7 +721,7 @@
+     /* Baseline proofs already completed before high framebuffer alias. */
+     thor_vm_grid_stage(0U, 0x0000ff00U); /* pre-VM and TTBR1 setup */
+     thor_vm_grid_stage(1U, 0x0000ffffU); /* TTBR1 live */
+-    thor_vm_grid_stage(2U, 0x00ffffffU); /* high exception/root valid */
++    thor_vm_grid_stage(2U, 0x00ff638aU); /* CORAL high exception/root valid, unique from stage10 white */
+     thor_vm_grid_stage(3U, 0x008080ffU); /* high alias installed */
+ }
+ 

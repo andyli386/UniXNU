@@ -1,0 +1,113 @@
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -517,11 +517,11 @@
+ 
+ /* This proof is intentionally BEFORE set_mmu_ttb(invalid_ttep).
+  * It consumes NO MMU register write, TLB invalidation, physical aliases
+  * or Boot Services, and only reads one explicitly owned 4 KiB page.
+  * The existing low framebuffer marker remains usable through old TTBR0. */
+-static void __attribute__((noinline, noreturn))
++static void __attribute__((noinline))
+ thor_vm_ttbr0_ready_gate(boot_args *args)
+ {
+     uint64_t ttbr0, ttbr1, vbar, sp, invalid_va, root_va;
+     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
+     __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
+@@ -571,10 +571,79 @@
+         if (invalid_root[i] != 0) {
+             thor_entry09_fail();
+         }
+     }
+ 
+-    /* Only now report the bounded root-readiness milestone.
+-     * It is NOT evidence that TTBR0 has actually been retired. */
++    /* Root readiness has been proved in VM-HW04. This helper now returns,
++     * keeping the original TTBR0 in force for a separately audited proof. */
++}
++
++/* Controlled EL1 TTBR0 round trip. This test explicitly restores the old
++ * mapping before touching low framebuffer memory, drawing markers, or
++ * entering the visible timed stop. No persistent TTBR0 retirement here.
++ * On an unrecoverable translation exception our high VBAR points to the
++ * previously hardware-verified, stackless PSCI reset path. */
++static void __attribute__((noinline, noreturn))
++thor_vm_ttbr0_roundtrip_gate(boot_args *args)
++{
++    uint64_t old_ttbr0, live_ttbr0, restored_ttbr0, ttbr1, vbar, sp, daif;
++    int rejected = 0;
++    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(old_ttbr0));
++    __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
++    __asm__ volatile("mrs %0, vbar_el1" : "=r"(vbar));
++    __asm__ volatile("mrs %0, daif" : "=r"(daif));
++    __asm__ volatile("mov %0, sp" : "=r"(sp));
++    if (args != thor_entry09_vm_args || kva_active ||
++        gThorEntry09VmReport.status != 1 ||
++        old_ttbr0 != gThorEntry10OldTTBR0 ||
++        ttbr1 != (cpu_ttep & TTBR_BADDR_MASK) ||
++        vbar != (uint64_t)(uintptr_t)&LowExceptionVectorBase ||
++        (vbar >> 48) != 0xffffULL ||
++        (sp >> 48) != 0xffffULL ||
++        (daif & 0x3c0ULL) != 0x3c0ULL ||
++        gPhysBase >= (1ULL << 32) ||
++        invalid_ttep != gThorEntry09VmReport.invalid_root ||
++        invalid_ttep == cpu_ttep ||
++        (invalid_ttep & (ARM_PGBYTES - 1)) != 0 ||
++        !thor_vm_s1e1r_ok(gPhysBase) ||
++        !thor_vm_s1e1r_ok(0x00000000b805a000ULL)) {
++        thor_entry09_fail();
++    }
++
++    /* This is a temporary TTBR0 replacement and a full synchronizing TLBI.
++     * Hardware will still fetch instructions and use the stack via TTBR1.
++     * There must be NO framebuffer write until we restore old_ttbr0. */
++    set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
++    flush_mmu_tlb();
++    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(live_ttbr0));
++    if ((live_ttbr0 & TTBR_BADDR_MASK) !=
++            (invalid_ttep & TTBR_BADDR_MASK) ||
++        thor_vm_s1e1r_ok(gPhysBase) ||
++        thor_vm_s1e1r_ok(0x00000000b805a000ULL) ||
++        !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)&thor_vm_ttbr0_roundtrip_gate) ||
++        !thor_vm_s1e1r_ok(sp) ||
++        !thor_vm_s1e1r_ok(vbar)) {
++        rejected = 1;
++    }
++
++    /* Mandatory unconditional restore before any display access. It is
++     * intentionally executed even if a post-switch assertion failed. */
++    set_mmu_ttb(old_ttbr0);
++    flush_mmu_tlb();
++    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(restored_ttbr0));
++    if (restored_ttbr0 != old_ttbr0 ||
++        !thor_vm_s1e1r_ok(gPhysBase) ||
++        !thor_vm_s1e1r_ok(0x00000000b805a000ULL)) {
++        /* Do not render via the low framebuffer if old TTBR0 was not
++         * safely re-established. Use the stackless PSCI reset instead. */
++        thor_entry09_reset();
++    }
++    if (rejected) {
++        thor_entry09_fail();
++    }
++
++    /* WHITE now proves both the transient replacement and old TTBR0
++     * restoration worked, with high kernel code/stack/VBAR still valid.
++     * It does NOT prove arm_vm_init completed or user space booted. */
+     thor_entry09_mark(7, 0x00ffffffU);
+     thor_entry09_stop();
+ }
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2175,11 +2175,12 @@
+ #endif
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+ 	thor_entry10_post_ttbr1(args); /* actual TTBR1 register + stack checks; returns */
+ 	thor_vm_pre_ttbr0_retire_probe(args); /* high VBAR switch and readback; returns */
+-	thor_vm_ttbr0_ready_gate(args); /* mapped zero invalid-root proof; visible stop */
++	thor_vm_ttbr0_ready_gate(args); /* mapped zero invalid-root proof; returns */
++	thor_vm_ttbr0_roundtrip_gate(args); /* swap, flush, verify, restore, white stop */
+ #endif
+ 
+ #if XNU_MONITOR
+ 	ml_enable_monitor();
+ #endif

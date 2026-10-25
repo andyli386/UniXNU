@@ -35,7 +35,14 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = hw09 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = hw10 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzz-thor-vm-hw10-grid-4x4-fivechecks.patch"
+    grep -q 'thor_vm_grid_stage(4U' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    grep -q 'thor_vm_grid_stage(9U' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    grep -q 'thor_vm_grid_stage(10U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -q 'THOR_GRID_FB_PAGES 90U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    ! grep -q 'thor_vm_hw07_high_marker(); /\* visible MAGENTA' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = hw09 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzz-thor-vm-hw09-auxkc-before-pmap.patch"
     grep -q 'thor_vm_hw09_post_rebind_gate(args)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
     grep -q 'thor_vm_hw09_pre_pmap_gate(args, dynamic_memory_begin)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c

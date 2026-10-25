@@ -1,0 +1,273 @@
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -581,6 +581,27 @@
+ /* HW07: only 14 rows (y106..119, 20 physical pages) in the proven
+  * framebuffer y64..127 window. Reuse a known empty TTBR1 L3 table.
+  * No extra allocation or persistent framebuffer mapping. */
++/* HW10 telemetry grid: 4 columns x 4 rows inside the already owned
++ * framebuffer y64..127 window (90 existing 4KiB pages). The photo's
++ * previous bands were too close to disambiguate. Each tile is isolated
++ * by 24-pixel horizontal gutters and 2-pixel vertical gutters.
++ * TTBR1 entries 384..473 are verified empty; legacy HW07 alias entries
++ * 480..499 stay unchanged for conservative old guard compatibility. */
++#define THOR_GRID_FB_START 0xb805a000ULL
++#define THOR_GRID_FB_END 0xb80b4000ULL
++#define THOR_GRID_FB_PAGES 90U
++#define THOR_GRID_L3_START 384U
++#define THOR_GRID_ALIAS (LOW_GLOBAL_BASE_ADDRESS + (384ULL << 12))
++#define THOR_GRID_TOTAL_PIXELS (64U * 1440U)
++#define THOR_GRID_TILE_WIDTH 328U
++#define THOR_GRID_TILE_HEIGHT 14U
++#define THOR_GRID_TILE_STEP_X 352U
++#define THOR_GRID_TILE_STEP_Y 16U
++#define THOR_GRID_TILE_X0 16U
++#define THOR_GRID_TILE_Y0 1U
++static volatile uint32_t gThorGridReady;
++static volatile uint32_t gThorGridMask;
++
+ #define THOR_HW07_FB_START 0xb8095000ULL
+ #define THOR_HW07_FB_END 0xb80a9000ULL
+ #define THOR_HW07_FB_PIXEL 0xb8095100ULL
+@@ -602,6 +623,99 @@
+         (par & 0x000ffffffffff000ULL) == (pa & ~0xfffULL) &&
+         ((par >> 7) & 3ULL) == 3ULL &&
+         ((par >> 56) == 0xbbULL || (par >> 56) == 0xbaULL);
++}
++
++/* High-address-only display. Early low framebuffer bands are kept until
++ * grid mapping is known good, then cleared. After TTBR0 invalidation there
++ * is no fallback to the low address. Distinct cell coordinates are stable:
++ *
++ *      00 01 02 03
++ *      04 05 06 07
++ *      08 09 10 11
++ *      12 13 14 15
++ *
++ * Each newly completed slot is permanent and never overwrites a prior slot.
++ * All stage updates are checked against the exact prefix bitmask so wrong
++ * call ordering cannot accidentally claim progress. */
++static void __attribute__((noinline))
++thor_vm_grid_paint(uint32_t slot, uint32_t rgb)
++{
++    volatile uint32_t *const base =
++        (volatile uint32_t *)(uintptr_t)THOR_GRID_ALIAS;
++    uint32_t row, col, x, y;
++    uint64_t ctr, step;
++    if (slot >= 16U || !gThorGridReady) thor_entry09_reset();
++    row = slot >> 2;
++    col = slot & 3U;
++    x = THOR_GRID_TILE_X0 + col * THOR_GRID_TILE_STEP_X;
++    y = THOR_GRID_TILE_Y0 + row * THOR_GRID_TILE_STEP_Y;
++    if (x + THOR_GRID_TILE_WIDTH > 1440U ||
++        y + THOR_GRID_TILE_HEIGHT > 64U)
++        thor_entry09_reset();
++    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++    if (((ctr >> 16) & 15ULL) > 10ULL) thor_entry09_reset();
++    step = 4ULL << ((ctr >> 16) & 15ULL);
++    for (uint32_t dy = 0; dy < THOR_GRID_TILE_HEIGHT; ++dy) {
++        uint64_t va = THOR_GRID_ALIAS +
++            ((uint64_t)(y + dy) * 1440ULL + x) * 4ULL;
++        volatile uint32_t *p = base +
++            (uint64_t)(y + dy) * 1440ULL + x;
++        for (uint32_t dx = 0; dx < THOR_GRID_TILE_WIDTH; ++dx)
++            p[dx] = rgb;
++        uint64_t first = va & ~(step - 1ULL);
++        uint64_t end = va + THOR_GRID_TILE_WIDTH * 4ULL;
++        for (uint64_t clean = first; clean < end; clean += step)
++            __asm__ volatile("dc cvac, %0" : : "r"(clean) : "memory");
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
++static void __attribute__((noinline))
++thor_vm_grid_stage(uint32_t slot, uint32_t rgb)
++{
++    if (!gThorGridReady || slot >= 16U ||
++        gThorGridMask != ((1U << slot) - 1U))
++        thor_entry09_reset();
++    thor_vm_grid_paint(slot, rgb);
++    gThorGridMask |= 1U << slot;
++}
++
++static void __attribute__((noinline))
++thor_vm_grid_init(void)
++{
++    volatile uint32_t *const fb =
++        (volatile uint32_t *)(uintptr_t)THOR_GRID_ALIAS;
++    uint64_t ctr, step;
++    if (gThorGridReady || gThorGridMask ||
++        THOR_GRID_FB_END - THOR_GRID_FB_START !=
++            THOR_GRID_FB_PAGES * ARM_PGBYTES ||
++        THOR_GRID_L3_START + THOR_GRID_FB_PAGES > 480U ||
++        THOR_GRID_TILE_X0 + 3U * THOR_GRID_TILE_STEP_X +
++            THOR_GRID_TILE_WIDTH > 1440U ||
++        THOR_GRID_TILE_Y0 + 3U * THOR_GRID_TILE_STEP_Y +
++            THOR_GRID_TILE_HEIGHT > 64U)
++        thor_entry09_reset();
++    gThorGridReady = 1;
++    /* Clear stale narrow status bars through the verified high alias. */
++    for (uint32_t i = 0; i < THOR_GRID_TOTAL_PIXELS; ++i)
++        fb[i] = 0x00000000U;
++    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++    if (((ctr >> 16) & 15ULL) > 10ULL) thor_entry09_reset();
++    step = 4ULL << ((ctr >> 16) & 15ULL);
++    for (uint64_t va = THOR_GRID_ALIAS;
++         va < THOR_GRID_ALIAS + THOR_GRID_TOTAL_PIXELS * 4ULL;
++         va += step)
++        __asm__ volatile("dc cvac, %0" : : "r"(va) : "memory");
++    __asm__ volatile("dsb sy" ::: "memory");
++
++    /* All 16 cells visibly exist even if a later VM stage aborts. */
++    for (uint32_t tile = 0; tile < 16U; ++tile)
++        thor_vm_grid_paint(tile, 0x00202020U);
++    /* Baseline proofs already completed before high framebuffer alias. */
++    thor_vm_grid_stage(0U, 0x0000ff00U); /* pre-VM and TTBR1 setup */
++    thor_vm_grid_stage(1U, 0x0000ffffU); /* TTBR1 live */
++    thor_vm_grid_stage(2U, 0x00ffffffU); /* high exception/root valid */
++    thor_vm_grid_stage(3U, 0x008080ffU); /* high alias installed */
+ }
+ 
+ /* Called while original TTBR0 still works, after HW04 verified an all-zero
+@@ -627,7 +741,13 @@
+         ttbr0 != gThorEntry10OldTTBR0 ||
+         ttbr1 != (cpu_ttep & TTBR_BADDR_MASK) ||
+         ((mair >> (8 * CACHE_ATTRINDX_WRITETHRU)) & 0xff) != 0xbbULL ||
+-        gThorHw07L3 != NULL ||
++        gThorHw07L3 != NULL || gThorGridReady || gThorGridMask ||
++        THOR_GRID_FB_START != 0xb805a000ULL ||
++        THOR_GRID_FB_END != 0xb80b4000ULL ||
++        THOR_GRID_FB_END - THOR_GRID_FB_START !=
++            THOR_GRID_FB_PAGES * ARM_PGBYTES ||
++        THOR_GRID_L3_START + THOR_GRID_FB_PAGES > THOR_HW07_L3_START ||
++        (THOR_GRID_ALIAS >> 48) != 0xffffULL ||
+         THOR_HW07_FB_END - THOR_HW07_FB_START !=
+             THOR_HW07_FB_PAGES * ARM_PGBYTES ||
+         THOR_HW07_FB_START < 0xb805a000ULL ||
+@@ -640,6 +760,12 @@
+         pa = THOR_HW07_FB_START + i * ARM_PGBYTES;
+         if (!thor_hw07_writable_pa(pa,pa)) thor_entry09_fail();
+     }
++    /* Existing 90-page original low framebuffer mapping must cover EVERY
++     * physical page before the high alias is ever installed. */
++    for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; ++i) {
++        pa = THOR_GRID_FB_START + i * ARM_PGBYTES;
++        if (!thor_hw07_writable_pa(pa, pa)) thor_entry09_fail();
++    }
+     root = (volatile tt_entry_t *)(uintptr_t)phystokv(cpu_ttep);
+     if (!thor_vm_s1e1r_ok((uint64_t)(uintptr_t)root))
+         thor_entry09_fail();
+@@ -674,6 +800,10 @@
+     for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
+         l3[THOR_HW07_L3_START + i] =
+             (THOR_HW07_FB_START + i * ARM_PGBYTES) | leaf_flags;
++    /* Independent high-VA matrix alias, no new table allocation. */
++    for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; ++i)
++        l3[THOR_GRID_L3_START + i] =
++            (THOR_GRID_FB_START + i * ARM_PGBYTES) | leaf_flags;
+     __asm__ volatile("dsb ishst" ::: "memory");
+     flush_mmu_tlb();
+     for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
+@@ -681,7 +811,13 @@
+                 THOR_HW07_ALIAS + i * ARM_PGBYTES,
+                 THOR_HW07_FB_START + i * ARM_PGBYTES))
+             thor_entry09_fail();
++    for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; ++i)
++        if (!thor_hw07_writable_pa(
++                THOR_GRID_ALIAS + i * ARM_PGBYTES,
++                THOR_GRID_FB_START + i * ARM_PGBYTES))
++            thor_entry09_fail();
+     gThorHw07L3 = l3;
++    thor_vm_grid_init(); /* replaces old narrow bars by a fixed 4x4 board */
+ }
+ 
+ /* NEW magenta evidence band. No low address is accessed by this routine.
+@@ -790,9 +926,10 @@
+ 
+     /* Reaching this marker means native XNU invalid-TTBR0 install, TLB
+      * invalidation, kva_active and both high physmap pointer fixes ran. */
+-    thor_hw08_post_retire_marker();
+-
+-    /* Yellow proves original HW08 guard; return to native XNU for HW09. */
++    /* HW10: separate permanent PASS cell for the complete pointer guard. */
++    thor_vm_grid_stage(6U, 0x00ff8000U); /* orange */
++
++    /* Yellow input checkpoint already captured before the guard. */
+     return;
+ }
+ 
+@@ -842,7 +979,8 @@
+         (uint64_t)(uintptr_t)invalid_tte != gThorEntry09VmReport.aperture ||
+         (uint64_t)(uintptr_t)cpu_tte !=
+             gThorEntry09VmReport.aperture + ARM_PGBYTES ||
+-        gThorHw07L3 == NULL ||
++        gThorHw07L3 == NULL || !gThorGridReady ||
++        gThorGridMask != 0x3ffU ||
+         next != ROUND_TWIG(physmap_end) ||
+         (next >> 48) != 0xffffULL ||
+         avail_start > avail_end || avail_end != args->physBase + args->memSize ||
+@@ -868,8 +1006,15 @@
+             THOR_HW09_PIXEL_PA + THOR_HW09_WORDS * 4U - 1))
+         thor_entry09_reset();
+ 
+-    /* BLUE proves actual auxKC absence path and native pre-pmap bookkeeping. */
+-    thor_hw09_pre_pmap_marker();
++    /* HW10 WHITE: all post-AuxKC pre-pmap predicates really passed. */
++    if (gThorGridMask != 0x3ffU ||
++        !gThorGridReady ||
++        !thor_hw07_writable_pa(THOR_GRID_ALIAS, THOR_GRID_FB_START) ||
++        !thor_hw07_writable_pa(
++            THOR_GRID_ALIAS + THOR_GRID_TOTAL_PIXELS * 4ULL - 1,
++            THOR_GRID_FB_START + THOR_GRID_TOTAL_PIXELS * 4ULL - 1))
++        thor_entry09_reset();
++    thor_vm_grid_stage(10U, 0x00ffffffU);
+ 
+     /* Bounded 12s user recording window, then stackless PSCI reboot. */
+     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2189,14 +2189,15 @@
+ 
+ 	flush_mmu_tlb();
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+-	thor_vm_hw07_high_marker(); /* visible MAGENTA; real native TTBR0 is already empty */
++	thor_vm_grid_stage(4U, 0x00ff00ffU); /* MAGENTA: native empty TTBR0 + TLBI */
+ #endif
+ 	kva_active = TRUE;
+ 	// global table pointers may need to be different due to physical aperture remapping
+ 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));
+ 	invalid_tte = (tt_entry_t*)(phystokv(invalid_ttep));
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+-	thor_vm_hw09_post_rebind_gate(args); /* YELLOW after pointer fixes, returns to native VM */
++	thor_vm_grid_stage(5U, 0x00ffff00U); /* YELLOW: actual pointer stores reached */
++	thor_vm_hw09_post_rebind_gate(args); /* ORANGE only after full guard passes */
+ #endif
+ 
+ 	// From here on out, we're off the bootstrap translation tables.
+@@ -2233,6 +2234,7 @@
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+ 	/* HW09 runs only the verified no-AuxKC path, no unbounded fixups. */
+ 	if (auxkc_mh != 0 || auxkc_base != 0) thor_entry09_reset();
++	thor_vm_grid_stage(7U, 0x000088ffU); /* BLUE: native AuxKC call is next */
+ #endif
+ 	if (arm_vm_auxkc_init()) {
+ 		if (segLOWESTROAuxKC < segLOWESTRO) {
+@@ -2249,6 +2251,9 @@
+ 		// The preliminary auxKC mapping has been broken up.
+ 		flush_mmu_tlb();
+ 	}
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_vm_grid_stage(8U, 0x0000ff88U); /* MINT: native AuxKC returned */
++#endif
+ 
+ 	sane_size = mem_size - (avail_start - gPhysBase);
+ 	max_mem = mem_size;
+@@ -2268,7 +2273,8 @@
+ 
+ 	dynamic_memory_begin = ROUND_TWIG(dynamic_memory_begin);
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+-	thor_vm_hw09_pre_pmap_gate(args, dynamic_memory_begin); /* BLUE and PSCI before pmap */
++	thor_vm_grid_stage(9U, 0x008800ffU); /* VIOLET: metadata & rounding done */
++	thor_vm_hw09_pre_pmap_gate(args, dynamic_memory_begin); /* WHITE only after guards */
+ #endif
+ #if defined(KERNEL_INTEGRITY_CTRR) && defined(CONFIG_XNUPOST)
+ 	// reserve a 32MB region without permission overrides to use later for a CTRR unit test

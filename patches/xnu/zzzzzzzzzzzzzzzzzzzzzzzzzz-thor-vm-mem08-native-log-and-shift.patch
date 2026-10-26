@@ -168,6 +168,31 @@
  	PE_create_console();
  
  	/* setup console output */
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -1,3 +1,6 @@
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#include <arm64/thor_mem08_log_contract.h>
++#endif
+ /*
+  * Copyright (c) 2007-2021 Apple Inc. All rights reserved.
+  *
+@@ -527,3 +530,15 @@
+ 		now = mach_absolute_time();
+ 	} while (now < deadline);
+ }
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++void __attribute__((noinline))
++thor_mem08_clock_state(void)
++{
++    extern void thor_entry09_reset(void) __attribute__((noreturn));
++    if (rtclock_sec_divisor != 19200000U || rtclock_usec_divisor != 19U ||
++        rtclock_timebase_const.numer != 625U || rtclock_timebase_const.denom != 12U ||
++        timebase_validation != 0U)
++        thor_entry09_reset();
++}
++#endif
 --- a/osfmk/arm64/thor_entry09_vm.inc.c
 +++ b/osfmk/arm64/thor_entry09_vm.inc.c
 @@ -2,6 +2,7 @@
@@ -324,13 +349,11 @@
  }
 --- /dev/null
 +++ b/osfmk/arm64/thor_mem08_log.inc.c
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,114 @@
 +/* Included only in libkern/os/log.c for its private early logging state. */
-+#include <arm/rtclock.h>
 +static uint32_t gThorMem08LogPhase, gThorMem08MessagePhase;
 +static uint64_t gThorMem08TotalBefore, gThorMem08MessageBefore;
 +extern uint64_t mach_absolutetime_asleep;
-+extern uint32_t timebase_validation;
 +extern vm_offset_t segLOWESTTEXT;
 +extern void thor_entry09_reset(void) __attribute__((noreturn));
 +
@@ -344,9 +367,7 @@
 +        (daif & 0x3c0ULL) != 0x3c0ULL || oslog_is_safe() ||
 +        oslog_disabled || oslog_boot_done || atm_get_diagnostic_config() != 0U ||
 +        kernel_firehose_addr != 0 || mach_absolutetime_asleep != 0U ||
-+        rtclock_sec_divisor != 19200000U || rtclock_usec_divisor != 19U ||
-+        rtclock_timebase_const.numer != 625U || rtclock_timebase_const.denom != 12U ||
-+        timebase_validation != 0U || !PE_get_primary_kc_format(&kind) ||
++        !PE_get_primary_kc_format(&kind) ||
 +        (kind != KCFormatStatic && kind != KCFormatKCGEN) ||
 +        segLOWESTTEXT == 0U || (segLOWESTTEXT >> 48) != 0xffffULL ||
 +        PE_get_kc_baseaddress(KCKindPrimary) != (void *)segLOWESTTEXT)
@@ -354,6 +375,7 @@
 +    const uint8_t *p = (const uint8_t *)&os_log_mem;
 +    for (uint32_t i = 0; i < sizeof(os_log_mem); i++)
 +        if (p[i] != 0U) thor_entry09_reset();
++    thor_mem08_clock_state();
 +    thor_mem08_log_lock_state();
 +    thor_mem08_log_queue_state();
 +}
@@ -444,7 +466,7 @@
 +}
 --- /dev/null
 +++ b/osfmk/arm64/thor_mem08_log_contract.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,28 @@
 +/* MEM08 observes the unmodified first native kprintf path before console. */
 +#ifndef THOR_MEM08_LOG_CONTRACT_H
 +#define THOR_MEM08_LOG_CONTRACT_H
@@ -464,6 +486,7 @@
 +void thor_mem08_msgbuf_state(uint32_t);
 +void thor_mem08_log_lock_state(void);
 +void thor_mem08_log_queue_state(void);
++void thor_mem08_clock_state(void);
 +static int
 +thor_mem08_message_policy(uint32_t phase, uint32_t seen, uint32_t safe,
 +    uint32_t logging, uint32_t addcr, int32_t replay, uint32_t newline)
@@ -548,12 +571,13 @@
  /*
   * Copyright (c) 2000-2020 Apple Inc. All rights reserved.
   *
-@@ -1042,3 +1045,17 @@
+@@ -1042,3 +1045,18 @@
  	return (int)strlen(buf);
  }
  #endif /* CONFIG_VSPRINTF */
 +
 +#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#include <kern/locks_internal.h>
 +void __attribute__((noinline))
 +thor_mem08_log_lock_state(void)
 +{

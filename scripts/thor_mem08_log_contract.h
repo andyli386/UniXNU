@@ -17,6 +17,7 @@ void thor_mem08_log_message_done(void);
 void thor_mem08_msgbuf_state(uint32_t);
 void thor_mem08_log_lock_state(void);
 void thor_mem08_log_queue_state(void);
+void thor_mem08_clock_state(void);
 static int
 thor_mem08_message_policy(uint32_t phase, uint32_t seen, uint32_t safe,
     uint32_t logging, uint32_t addcr, int32_t replay, uint32_t newline)

@@ -1,3 +1,4 @@
+#include <kern/locks_internal.h>
 void __attribute__((noinline))
 thor_mem08_log_lock_state(void)
 {

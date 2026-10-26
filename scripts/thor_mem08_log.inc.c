@@ -1,9 +1,7 @@
 /* Included only in libkern/os/log.c for its private early logging state. */
-#include <arm/rtclock.h>
 static uint32_t gThorMem08LogPhase, gThorMem08MessagePhase;
 static uint64_t gThorMem08TotalBefore, gThorMem08MessageBefore;
 extern uint64_t mach_absolutetime_asleep;
-extern uint32_t timebase_validation;
 extern vm_offset_t segLOWESTTEXT;
 extern void thor_entry09_reset(void) __attribute__((noreturn));
 
@@ -17,9 +15,7 @@ thor_mem08_log_common(void)
         (daif & 0x3c0ULL) != 0x3c0ULL || oslog_is_safe() ||
         oslog_disabled || oslog_boot_done || atm_get_diagnostic_config() != 0U ||
         kernel_firehose_addr != 0 || mach_absolutetime_asleep != 0U ||
-        rtclock_sec_divisor != 19200000U || rtclock_usec_divisor != 19U ||
-        rtclock_timebase_const.numer != 625U || rtclock_timebase_const.denom != 12U ||
-        timebase_validation != 0U || !PE_get_primary_kc_format(&kind) ||
+        !PE_get_primary_kc_format(&kind) ||
         (kind != KCFormatStatic && kind != KCFormatKCGEN) ||
         segLOWESTTEXT == 0U || (segLOWESTTEXT >> 48) != 0xffffULL ||
         PE_get_kc_baseaddress(KCKindPrimary) != (void *)segLOWESTTEXT)
@@ -27,6 +23,7 @@ thor_mem08_log_common(void)
     const uint8_t *p = (const uint8_t *)&os_log_mem;
     for (uint32_t i = 0; i < sizeof(os_log_mem); i++)
         if (p[i] != 0U) thor_entry09_reset();
+    thor_mem08_clock_state();
     thor_mem08_log_lock_state();
     thor_mem08_log_queue_state();
 }

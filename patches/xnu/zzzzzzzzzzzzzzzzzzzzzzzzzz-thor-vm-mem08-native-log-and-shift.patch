@@ -1,6 +1,140 @@
+--- a/bsd/kern/subr_log.c
++++ b/bsd/kern/subr_log.c
+@@ -1,3 +1,6 @@
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#include <arm64/thor_mem08_log_contract.h>
++#endif
+ /*
+  * Copyright (c) 2000-2022 Apple Inc. All rights reserved.
+  *
+@@ -845,3 +848,37 @@
+ STARTUP(OSLOG, STARTUP_RANK_SECOND, oslog_init_msgbuf);
+ 
+ #endif
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++static uint32_t gThorMem08BufBefore, gThorMem08ReaderBefore;
++void __attribute__((noinline))
++thor_mem08_msgbuf_state(uint32_t after)
++{
++    extern void thor_entry09_reset(void) __attribute__((noreturn));
++    if (after > 1U || log_open || oslog_open || os_log_wakeup || kernel_firehose_addr ||
++        msgbufp != &msgbuf || msgbuf.msg_magic != MSG_MAGIC ||
++        msgbuf.msg_size != CONFIG_MSG_BSIZE || CONFIG_MSG_BSIZE != 131072U ||
++        msgbuf.msg_bufc != smsg_bufc || msgbuf.msg_bufx < 0 || msgbuf.msg_bufr < 0 ||
++        (uint32_t)msgbuf.msg_bufx >= CONFIG_MSG_BSIZE ||
++        (uint32_t)msgbuf.msg_bufr >= CONFIG_MSG_BSIZE)
++        thor_entry09_reset();
++    if (!after) {
++        if ((uint32_t)msgbuf.msg_bufx > CONFIG_MSG_BSIZE - 128U)
++            thor_entry09_reset();
++        thor_mem08_log_span_guard(&msgbuf, sizeof(msgbuf));
++        thor_mem08_log_span_guard(smsg_bufc, sizeof(smsg_bufc));
++        thor_mem08_log_span_guard(&gThorMem08BufBefore, sizeof(gThorMem08BufBefore));
++        thor_mem08_log_span_guard(&gThorMem08ReaderBefore, sizeof(gThorMem08ReaderBefore));
++        gThorMem08BufBefore = (uint32_t)msgbuf.msg_bufx;
++        gThorMem08ReaderBefore = (uint32_t)msgbuf.msg_bufr;
++    } else {
++        uint32_t now = (uint32_t)msgbuf.msg_bufx;
++        if (now < gThorMem08BufBefore + THOR_MEM08_LINE_BYTES ||
++            now > gThorMem08BufBefore + THOR_MEM08_LOG_MAX_BYTES ||
++            (uint32_t)msgbuf.msg_bufr != gThorMem08ReaderBefore ||
++            memcmp(smsg_bufc + now - THOR_MEM08_LINE_BYTES,
++                THOR_MEM08_LINE, THOR_MEM08_LINE_BYTES) != 0)
++            thor_entry09_reset();
++    }
++}
++#endif
+--- a/libkern/os/log.c
++++ b/libkern/os/log.c
+@@ -1,3 +1,6 @@
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#include <arm64/thor_mem08_log_contract.h>
++#endif
+ /*
+  * Copyright (c) 2019-2023 Apple Inc. All rights reserved.
+  */
+@@ -632,6 +635,9 @@
+ 	static bool newlogline = true;
+ 	va_list args_copy;
+ 
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_mem08_log_message_guard(format, safe, logging, addcr, msgbufreplay, newlogline);
++#endif
+ 	if (!bsd_log_lock(safe)) {
+ 		counter_inc(&oslog_msgbuf_dropped_msgcount);
+ 		return;
+@@ -718,6 +724,9 @@
+ 	bsd_log_unlock();
+ 	logwakeup();
+ 	counter_inc(&oslog_msgbuf_msgcount);
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_mem08_log_message_done();
++#endif
+ }
+ 
+ static void
+@@ -769,6 +778,9 @@
+ _os_log_with_args_internal(os_log_t oslog, os_log_type_t type, const char *fmt,
+     va_list args, uint64_t ts, void *addr, void *dso, bool driverKit, bool addcr)
+ {
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_mem08_log_dispatch_guard(oslog, fmt);
++#endif
+ 	counter_inc(&oslog_p_total_msgcount);
+ 
+ 	if (oslog == OS_LOG_DISABLED) {
+@@ -793,6 +805,9 @@
+ 		const uint16_t sid = oslog->ol_subsystem.ols_id;
+ 		_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);
+ 	}
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_mem08_log_dispatch_done();
++#endif
+ }
+ 
+ __attribute__((noinline, not_tail_called)) void
+@@ -1622,3 +1637,7 @@
+ }
+ 
+ #endif /* CONFIG_XNUPOST */
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#include <arm64/thor_mem08_log.inc.c>
++#endif
+--- a/libkern/os/log_queue.c
++++ b/libkern/os/log_queue.c
+@@ -1,3 +1,6 @@
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#include <arm64/thor_mem08_log_contract.h>
++#endif
+ /*
+  * Copyright (c) 2020-2021 Apple Inc. All rights reserved.
+  *
+@@ -690,3 +693,20 @@
+ 
+ 	return true;
+ }
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++void __attribute__((noinline))
++thor_mem08_log_queue_state(void)
++{
++    extern void thor_entry09_reset(void) __attribute__((noreturn));
++    log_queue_t q = PERCPU_GET(oslog_queue);
++    if (current_percpu_base() != 0U || q != PERCPU_GET_MASTER(oslog_queue))
++        thor_entry09_reset();
++    thor_mem08_log_span_guard(q, sizeof(*q));
++    if (q->lq_ready || q->lq_suspend || q->lq_mem_set || q->lq_mem_size ||
++        q->lq_cnt_mem_active || q->lq_cnt_mem_avail || q->lq_mem_handler ||
++        q->lq_req_mem || q->lq_mem_state != LQ_MEM_STATE_READY ||
++        q->lq_req_state != LQ_REQ_STATE_INVALID)
++        thor_entry09_reset();
++}
++#endif
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
-@@ -593,10 +593,14 @@
+@@ -593,13 +593,21 @@
  #endif
  	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
  #if XNU_THOR_EARLY_C
@@ -12,11 +146,18 @@
 +#if XNU_THOR_EARLY_C
 +	extern void thor_mem08_kprintf_done(boot_args *);
 +	thor_mem08_kprintf_done(args);
++	if (serial_exists != 0U) thor_entry09_reset();
 +#endif
  
  	serialmode = 0;
  	if (PE_parse_boot_argn("serial", &serialmode, sizeof(serialmode))) {
-@@ -636,6 +640,10 @@
++#if XNU_THOR_EARLY_C
++		thor_entry09_reset(); /* Empty canonical command line has no serial override. */
++#endif
+ 		/* Do we want a serial keyboard and/or console? */
+ 		kprintf("Serial mode specified: %08X\n", serialmode);
+ 		disable_iolog_serial_output = (serialmode & SERIALMODE_NO_IOLOG) != 0;
+@@ -636,6 +644,10 @@
  		(void)switch_to_serial_console(); /* Switch into serial mode from video console */
  		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
  	}
@@ -156,7 +297,7 @@
  thor_mem07_phase_policy(uint32_t phase, uint32_t expected,
 --- a/osfmk/arm64/thor_mem07_startup.inc.c
 +++ b/osfmk/arm64/thor_mem07_startup.inc.c
-@@ -129,7 +129,7 @@
+@@ -129,19 +129,18 @@
      }
  }
  
@@ -165,7 +306,11 @@
  thor_mem07_kprintf_returned(boot_args *args)
  {
      thor_mem07_invariants(args, 3U);
-@@ -139,9 +139,6 @@
+     thor_mem07_startup_state(1U);
+     thor_mem07_serial_state(1U);
+     thor_mem07_kprintf_state(1U);
++    if (PE_state.bootArgs != args || args->CommandLine[0] != 0)
++        thor_entry09_reset();
      gThorMem07Phase = 4U;
      gThorMem07View = 5U;
      thor_vm_grid_stage(15U, THOR_MEM04_COLOR_0F);
@@ -177,261 +322,6 @@
 +    thor_mem08_log_begin();
 +    thor_mem07_view(7U);
  }
---- a/libkern/os/log.c
-+++ b/libkern/os/log.c
-@@ -1,3 +1,6 @@
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+#include <arm64/thor_mem08_log_contract.h>
-+#endif
- /*
-  * Copyright (c) 2019-2023 Apple Inc. All rights reserved.
-  */
-@@ -632,6 +635,9 @@
- 	static bool newlogline = true;
- 	va_list args_copy;
- 
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+	thor_mem08_log_message_guard(format, safe, logging, addcr, msgbufreplay, newlogline);
-+#endif
- 	if (!bsd_log_lock(safe)) {
- 		counter_inc(&oslog_msgbuf_dropped_msgcount);
- 		return;
-@@ -718,6 +724,9 @@
- 	bsd_log_unlock();
- 	logwakeup();
- 	counter_inc(&oslog_msgbuf_msgcount);
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+	thor_mem08_log_message_done();
-+#endif
- }
- 
- static void
-@@ -769,6 +778,9 @@
- _os_log_with_args_internal(os_log_t oslog, os_log_type_t type, const char *fmt,
-     va_list args, uint64_t ts, void *addr, void *dso, bool driverKit, bool addcr)
- {
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+	thor_mem08_log_dispatch_guard(oslog, fmt);
-+#endif
- 	counter_inc(&oslog_p_total_msgcount);
- 
- 	if (oslog == OS_LOG_DISABLED) {
-@@ -793,6 +805,9 @@
- 		const uint16_t sid = oslog->ol_subsystem.ols_id;
- 		_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);
- 	}
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+	thor_mem08_log_dispatch_done();
-+#endif
- }
- 
- __attribute__((noinline, not_tail_called)) void
-@@ -1622,3 +1637,7 @@
- }
- 
- #endif /* CONFIG_XNUPOST */
-+
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+#include <arm64/thor_mem08_log.inc.c>
-+#endif
---- a/libkern/os/log_queue.c
-+++ b/libkern/os/log_queue.c
-@@ -1,3 +1,6 @@
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+#include <arm64/thor_mem08_log_contract.h>
-+#endif
- /*
-  * Copyright (c) 2020-2021 Apple Inc. All rights reserved.
-  *
-@@ -690,3 +693,20 @@
- 
- 	return true;
- }
-+
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+void __attribute__((noinline))
-+thor_mem08_log_queue_state(void)
-+{
-+    extern void thor_entry09_reset(void) __attribute__((noreturn));
-+    log_queue_t q = PERCPU_GET(oslog_queue);
-+    if (current_percpu_base() != 0U || q != PERCPU_GET_MASTER(oslog_queue))
-+        thor_entry09_reset();
-+    thor_mem08_log_span_guard(q, sizeof(*q));
-+    if (q->lq_ready || q->lq_suspend || q->lq_mem_set || q->lq_mem_size ||
-+        q->lq_cnt_mem_active || q->lq_cnt_mem_avail || q->lq_mem_handler ||
-+        q->lq_req_mem || q->lq_mem_state != LQ_MEM_STATE_READY ||
-+        q->lq_req_state != LQ_REQ_STATE_INVALID)
-+        thor_entry09_reset();
-+}
-+#endif
---- a/osfmk/kern/printf.c
-+++ b/osfmk/kern/printf.c
-@@ -1,3 +1,6 @@
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+#include <arm64/thor_mem08_log_contract.h>
-+#endif
- /*
-  * Copyright (c) 2000-2020 Apple Inc. All rights reserved.
-  *
-@@ -1042,3 +1045,17 @@
- 	return (int)strlen(buf);
- }
- #endif /* CONFIG_VSPRINTF */
-+
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+void __attribute__((noinline))
-+thor_mem08_log_lock_state(void)
-+{
-+    extern void thor_entry09_reset(void) __attribute__((noreturn));
-+    thor_mem08_log_span_guard(&log_lock, sizeof(log_lock));
-+    if (log_lock.lck_ticket_type != LCK_TYPE_TICKET ||
-+        log_lock.tu.lck_type != LCK_TYPE_TICKET || !log_lock.tu.lck_valid ||
-+        log_lock.tu.lck_is_pv || log_lock.lck_ticket_owner != 0U ||
-+        log_lock.tu.cticket != log_lock.tu.nticket)
-+        thor_entry09_reset();
-+}
-+#endif
---- a/bsd/kern/subr_log.c
-+++ b/bsd/kern/subr_log.c
-@@ -1,3 +1,6 @@
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+#include <arm64/thor_mem08_log_contract.h>
-+#endif
- /*
-  * Copyright (c) 2000-2022 Apple Inc. All rights reserved.
-  *
-@@ -845,3 +848,37 @@
- STARTUP(OSLOG, STARTUP_RANK_SECOND, oslog_init_msgbuf);
- 
- #endif
-+
-+#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
-+static uint32_t gThorMem08BufBefore, gThorMem08ReaderBefore;
-+void __attribute__((noinline))
-+thor_mem08_msgbuf_state(uint32_t after)
-+{
-+    extern void thor_entry09_reset(void) __attribute__((noreturn));
-+    if (after > 1U || log_open || oslog_open || os_log_wakeup || kernel_firehose_addr ||
-+        msgbufp != &msgbuf || msgbuf.msg_magic != MSG_MAGIC ||
-+        msgbuf.msg_size != CONFIG_MSG_BSIZE || CONFIG_MSG_BSIZE != 131072U ||
-+        msgbuf.msg_bufc != smsg_bufc || msgbuf.msg_bufx < 0 || msgbuf.msg_bufr < 0 ||
-+        (uint32_t)msgbuf.msg_bufx >= CONFIG_MSG_BSIZE ||
-+        (uint32_t)msgbuf.msg_bufr >= CONFIG_MSG_BSIZE)
-+        thor_entry09_reset();
-+    if (!after) {
-+        if ((uint32_t)msgbuf.msg_bufx > CONFIG_MSG_BSIZE - 128U)
-+            thor_entry09_reset();
-+        thor_mem08_log_span_guard(&msgbuf, sizeof(msgbuf));
-+        thor_mem08_log_span_guard(smsg_bufc, sizeof(smsg_bufc));
-+        thor_mem08_log_span_guard(&gThorMem08BufBefore, sizeof(gThorMem08BufBefore));
-+        thor_mem08_log_span_guard(&gThorMem08ReaderBefore, sizeof(gThorMem08ReaderBefore));
-+        gThorMem08BufBefore = (uint32_t)msgbuf.msg_bufx;
-+        gThorMem08ReaderBefore = (uint32_t)msgbuf.msg_bufr;
-+    } else {
-+        uint32_t now = (uint32_t)msgbuf.msg_bufx;
-+        if (now < gThorMem08BufBefore + THOR_MEM08_LINE_BYTES ||
-+            now > gThorMem08BufBefore + THOR_MEM08_LOG_MAX_BYTES ||
-+            (uint32_t)msgbuf.msg_bufr != gThorMem08ReaderBefore ||
-+            memcmp(smsg_bufc + now - THOR_MEM08_LINE_BYTES,
-+                THOR_MEM08_LINE, THOR_MEM08_LINE_BYTES) != 0)
-+            thor_entry09_reset();
-+    }
-+}
-+#endif
---- /dev/null
-+++ b/osfmk/arm64/thor_mem08_log_contract.h
-@@ -0,0 +1,27 @@
-+/* MEM08 observes the unmodified first native kprintf path before console. */
-+#ifndef THOR_MEM08_LOG_CONTRACT_H
-+#define THOR_MEM08_LOG_CONTRACT_H
-+#include <stdint.h>
-+#define THOR_MEM08_LINE "kprintf initialized\n"
-+#define THOR_MEM08_LINE_BYTES 20U
-+#define THOR_MEM08_LOG_MAX_BYTES 64U
-+void thor_mem08_log_span_guard(const void *, uint64_t);
-+void thor_mem08_log_begin(void);
-+void thor_mem08_log_finished(void);
-+void thor_mem08_log_confirm(void);
-+void thor_mem08_log_dispatch_guard(const void *, const char *);
-+void thor_mem08_log_dispatch_done(void);
-+void thor_mem08_log_message_guard(const char *, uint32_t, uint32_t,
-+    uint32_t, int32_t, uint32_t);
-+void thor_mem08_log_message_done(void);
-+void thor_mem08_msgbuf_state(uint32_t);
-+void thor_mem08_log_lock_state(void);
-+void thor_mem08_log_queue_state(void);
-+static int
-+thor_mem08_message_policy(uint32_t phase, uint32_t seen, uint32_t safe,
-+    uint32_t logging, uint32_t addcr, int32_t replay, uint32_t newline)
-+{
-+    return phase == 2U && seen == 0U && safe == 1U && logging == 1U &&
-+        addcr == 0U && replay == -1 && newline <= 1U;
-+}
-+#endif
---- /dev/null
-+++ b/osfmk/arm64/thor_mem08_startup.inc.c
-@@ -0,0 +1,61 @@
-+/* The native kprintf has returned; stop before native console allocation. */
-+void __attribute__((noinline))
-+thor_mem08_log_span_guard(const void *pointer, uint64_t bytes)
-+{
-+    extern vm_offset_t intstack_top;
-+    uint64_t va = (uint64_t)(uintptr_t)pointer, par, pa, last, sp;
-+    uint64_t top = (uint64_t)(uintptr_t)&intstack_top;
-+    __asm__ volatile("mov %0, sp" : "=r"(sp));
-+    boot_args *args = thor_entry09_vm_args;
-+    if (!kva_active || args == NULL || sp > top || sp < top - 0x3000ULL ||
-+        bytes == 0U || bytes > 0x20000ULL ||
-+        va < args->virtBase || va - args->virtBase >= args->memSize ||
-+        bytes > args->memSize - (va - args->virtBase)) thor_entry09_reset();
-+    pa = args->physBase + (va - args->virtBase);
-+    if (pa >= args->topOfKernelData || bytes > args->topOfKernelData - pa)
-+        thor_entry09_reset();
-+    last = va + bytes - 1U;
-+    for (uint64_t at = va; ; ) {
-+        __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1"
-+            : "=r"(par) : "r"(at) : "memory");
-+        if ((par & 1U) ||
-+            (par & 0x000ffffffffff000ULL) !=
-+                ((pa + at - va) & ~0xfffULL) ||
-+            (par & 0x180ULL) != 0x100ULL ||
-+            ((par >> 56) != 0xffULL && (par >> 56) != 0xfeULL))
-+            thor_entry09_reset();
-+        if (at == last) break;
-+        uint64_t next = (at | 0xfffULL) + 1U;
-+        at = next > last ? last : next;
-+    }
-+}
-+
-+void __attribute__((noinline))
-+thor_mem08_kprintf_done(boot_args *args)
-+{
-+    thor_mem07_invariants(args, 4U);
-+    thor_mem07_startup_state(1U);
-+    thor_mem07_serial_state(1U);
-+    thor_mem07_kprintf_state(1U);
-+    thor_mem08_log_finished();
-+    thor_mem07_view(8U);
-+}
-+
-+void __attribute__((noinline, noreturn))
-+thor_mem08_serial_configured(boot_args *args, uint32_t mode, uint32_t serial)
-+{
-+    thor_mem07_invariants(args, 4U);
-+    thor_mem07_startup_state(1U);
-+    thor_mem07_serial_state(1U);
-+    thor_mem07_kprintf_state(1U);
-+    thor_mem08_log_confirm();
-+    if (mode != 0U || serial != 0U || serial_console_enabled)
-+        thor_entry09_reset();
-+    thor_mem07_view(9U);
-+    thor_mem07_wait(12U);
-+    thor_mem07_invariants(args, 4U);
-+    thor_mem08_log_confirm();
-+    thor_mem07_view(6U);
-+    thor_mem07_wait(1U);
-+    thor_entry09_reset();
-+}
 --- /dev/null
 +++ b/osfmk/arm64/thor_mem08_log.inc.c
 @@ -0,0 +1,117 @@
@@ -552,3 +442,127 @@
 +    thor_mem08_log_common();
 +    thor_mem08_msgbuf_state(1U);
 +}
+--- /dev/null
++++ b/osfmk/arm64/thor_mem08_log_contract.h
+@@ -0,0 +1,27 @@
++/* MEM08 observes the unmodified first native kprintf path before console. */
++#ifndef THOR_MEM08_LOG_CONTRACT_H
++#define THOR_MEM08_LOG_CONTRACT_H
++#include <stdint.h>
++#define THOR_MEM08_LINE "kprintf initialized\n"
++#define THOR_MEM08_LINE_BYTES 20U
++#define THOR_MEM08_LOG_MAX_BYTES 64U
++void thor_mem08_log_span_guard(const void *, uint64_t);
++void thor_mem08_log_begin(void);
++void thor_mem08_log_finished(void);
++void thor_mem08_log_confirm(void);
++void thor_mem08_log_dispatch_guard(const void *, const char *);
++void thor_mem08_log_dispatch_done(void);
++void thor_mem08_log_message_guard(const char *, uint32_t, uint32_t,
++    uint32_t, int32_t, uint32_t);
++void thor_mem08_log_message_done(void);
++void thor_mem08_msgbuf_state(uint32_t);
++void thor_mem08_log_lock_state(void);
++void thor_mem08_log_queue_state(void);
++static int
++thor_mem08_message_policy(uint32_t phase, uint32_t seen, uint32_t safe,
++    uint32_t logging, uint32_t addcr, int32_t replay, uint32_t newline)
++{
++    return phase == 2U && seen == 0U && safe == 1U && logging == 1U &&
++        addcr == 0U && replay == -1 && newline <= 1U;
++}
++#endif
+--- /dev/null
++++ b/osfmk/arm64/thor_mem08_startup.inc.c
+@@ -0,0 +1,64 @@
++/* The native kprintf has returned; stop before native console allocation. */
++extern bool serial_console_enabled;
++void __attribute__((noinline))
++thor_mem08_log_span_guard(const void *pointer, uint64_t bytes)
++{
++    extern vm_offset_t intstack_top;
++    uint64_t va = (uint64_t)(uintptr_t)pointer, par, pa, last, sp;
++    uint64_t top = (uint64_t)(uintptr_t)&intstack_top;
++    __asm__ volatile("mov %0, sp" : "=r"(sp));
++    boot_args *args = thor_entry09_vm_args;
++    if (!kva_active || args == NULL || sp > top || sp < top - 0x3000ULL ||
++        bytes == 0U || bytes > 0x20000ULL ||
++        va < args->virtBase || va - args->virtBase >= args->memSize ||
++        bytes > args->memSize - (va - args->virtBase)) thor_entry09_reset();
++    pa = args->physBase + (va - args->virtBase);
++    if (pa >= args->topOfKernelData || bytes > args->topOfKernelData - pa)
++        thor_entry09_reset();
++    last = va + bytes - 1U;
++    for (uint64_t at = va; ; ) {
++        __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1"
++            : "=r"(par) : "r"(at) : "memory");
++        if ((par & 1U) ||
++            (par & 0x000ffffffffff000ULL) !=
++                ((pa + at - va) & ~0xfffULL) ||
++            (par & 0x180ULL) != 0x100ULL ||
++            ((par >> 56) != 0xffULL && (par >> 56) != 0xfeULL))
++            thor_entry09_reset();
++        if (at == last) break;
++        uint64_t next = (at | 0xfffULL) + 1U;
++        at = next > last ? last : next;
++    }
++}
++
++void __attribute__((noinline))
++thor_mem08_kprintf_done(boot_args *args)
++{
++    thor_mem07_invariants(args, 4U);
++    thor_mem07_startup_state(1U);
++    thor_mem07_serial_state(1U);
++    thor_mem07_kprintf_state(1U);
++    if (PE_state.bootArgs != args || args->CommandLine[0] != 0)
++        thor_entry09_reset();
++    thor_mem08_log_finished();
++    thor_mem07_view(8U);
++}
++
++void __attribute__((noinline, noreturn))
++thor_mem08_serial_configured(boot_args *args, uint32_t mode, uint32_t serial)
++{
++    thor_mem07_invariants(args, 4U);
++    thor_mem07_startup_state(1U);
++    thor_mem07_serial_state(1U);
++    thor_mem07_kprintf_state(1U);
++    thor_mem08_log_confirm();
++    if (mode != 0U || serial != 0U || serial_console_enabled)
++        thor_entry09_reset();
++    thor_mem07_view(9U);
++    thor_mem07_wait(12U);
++    thor_mem07_invariants(args, 4U);
++    thor_mem08_log_confirm();
++    thor_mem07_view(6U);
++    thor_mem07_wait(1U);
++    thor_entry09_reset();
++}
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -1,3 +1,6 @@
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#include <arm64/thor_mem08_log_contract.h>
++#endif
+ /*
+  * Copyright (c) 2000-2020 Apple Inc. All rights reserved.
+  *
+@@ -1042,3 +1045,17 @@
+ 	return (int)strlen(buf);
+ }
+ #endif /* CONFIG_VSPRINTF */
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++void __attribute__((noinline))
++thor_mem08_log_lock_state(void)
++{
++    extern void thor_entry09_reset(void) __attribute__((noreturn));
++    thor_mem08_log_span_guard(&log_lock, sizeof(log_lock));
++    if (log_lock.lck_ticket_type != LCK_TYPE_TICKET ||
++        log_lock.tu.lck_type != LCK_TYPE_TICKET || !log_lock.tu.lck_valid ||
++        log_lock.tu.lck_is_pv || log_lock.lck_ticket_owner != 0U ||
++        log_lock.tu.cticket != log_lock.tu.nticket)
++        thor_entry09_reset();
++}
++#endif

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Apply MEM08 to a private, APFS-cloned MEM07 prepared-source tree."""
 from pathlib import Path
-import difflib
+import difflib,hashlib,json
 R=Path(__file__).resolve().parents[1];S=R/'.cache/xnu-work';B=R/'.cache/mem08-baseline'
 paths=['osfmk/arm/arm_init.c','osfmk/arm64/thor_entry09_vm.inc.c',
  'osfmk/arm64/thor_entry09_early.inc.S','osfmk/arm64/thor_mem03_fb_contract.h',
@@ -11,6 +11,12 @@ paths=['osfmk/arm/arm_init.c','osfmk/arm64/thor_entry09_vm.inc.c',
 assert not B.exists()
 for name in paths:
  p=B/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes((S/name).read_bytes())
+mcpath=R.parents[2]/'artifacts/candidates/thor-20261026-vmdev-016/machinecode.json'
+assert hashlib.sha256(mcpath.read_bytes()).hexdigest()=='f9258c391883905ffe6b7742299bb5cf41b2eababbb3b69986d1157634bd8b8d'
+for name,expected in json.loads(mcpath.read_text())['prepared_source_sha256'].items():
+ p=B/name;data=(S/name).read_bytes();assert hashlib.sha256(data).hexdigest()==expected
+ p.parent.mkdir(parents=True,exist_ok=True)
+ if not p.exists():p.write_bytes(data)
 def update(name,old,new,count=1):
  p=S/name;t=p.read_text();assert t.count(old)==count,(name,old,t.count(old));p.write_text(t.replace(old,new))
 vm='osfmk/arm64/thor_entry09_vm.inc.c'
@@ -38,10 +44,12 @@ old='''    thor_mem07_wait(12U);
     thor_mem07_wait(1U);
     thor_entry09_reset();
 '''
-assert t.count(old)==1;t=t.replace(old,'    thor_mem08_log_begin();\n    thor_mem07_view(7U);\n');p.write_text(t)
+assert t.count(old)==1;t=t.replace(old,'    thor_mem08_log_begin();\n    thor_mem07_view(7U);\n')
+t=t.replace('    gThorMem07Phase = 4U;', '    if (PE_state.bootArgs != args || args->CommandLine[0] != 0)\n        thor_entry09_reset();\n    gThorMem07Phase = 4U;');p.write_text(t)
 init='osfmk/arm/arm_init.c'
 update(init,'extern void thor_mem07_kprintf_returned(boot_args *) __attribute__((noreturn));','extern void thor_mem07_kprintf_returned(boot_args *);')
-update(init,'\tkprintf("kprintf initialized\\n");','\tkprintf("kprintf initialized\\n");\n#if XNU_THOR_EARLY_C\n\textern void thor_mem08_kprintf_done(boot_args *);\n\tthor_mem08_kprintf_done(args);\n#endif')
+update(init,'\tkprintf("kprintf initialized\\n");','\tkprintf("kprintf initialized\\n");\n#if XNU_THOR_EARLY_C\n\textern void thor_mem08_kprintf_done(boot_args *);\n\tthor_mem08_kprintf_done(args);\n\tif (serial_exists != 0U) thor_entry09_reset();\n#endif')
+update(init,'\tif (PE_parse_boot_argn("serial", &serialmode, sizeof(serialmode))) {', '\tif (PE_parse_boot_argn("serial", &serialmode, sizeof(serialmode))) {\n#if XNU_THOR_EARLY_C\n\t\tthor_entry09_reset(); /* Empty canonical command line has no serial override. */\n#endif')
 update(init,'\tPE_create_console();','''#if XNU_THOR_EARLY_C
 	extern void thor_mem08_serial_configured(boot_args *, uint32_t, uint32_t) __attribute__((noreturn));
 	thor_mem08_serial_configured(args, serialmode, serial_exists);

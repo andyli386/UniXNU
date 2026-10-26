@@ -1,4 +1,5 @@
 /* The native kprintf has returned; stop before native console allocation. */
+extern bool serial_console_enabled;
 void __attribute__((noinline))
 thor_mem08_log_span_guard(const void *pointer, uint64_t bytes)
 {
@@ -37,6 +38,8 @@ thor_mem08_kprintf_done(boot_args *args)
     thor_mem07_startup_state(1U);
     thor_mem07_serial_state(1U);
     thor_mem07_kprintf_state(1U);
+    if (PE_state.bootArgs != args || args->CommandLine[0] != 0)
+        thor_entry09_reset();
     thor_mem08_log_finished();
     thor_mem07_view(8U);
 }

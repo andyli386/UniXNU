@@ -1,0 +1,542 @@
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -1,3 +1,5 @@
++#include "thor_mem04_pmap_contract.h"
++#include "thor_mem04_grid_contract.h"
+ #include "thor_mem03_fb_contract.h"
+ /* ENTRY09 diagnostic only: observe original VM preparation, never install it.
+  * After arm_vm_physmap_init, phystokv already selects the future aperture.
+@@ -708,43 +710,79 @@
+  * Each newly completed slot is permanent and never overwrites a prior slot.
+  * All stage updates are checked against the exact prefix bitmask so wrong
+  * call ordering cannot accidentally claim progress. */
+-static void __attribute__((noinline))
+-thor_vm_grid_paint(uint32_t slot, uint32_t rgb)
+-{
+-    volatile uint32_t *const base =
+-        (volatile uint32_t *)(uintptr_t)THOR_GRID_ALIAS;
+-    uint32_t row, col, x, y;
+-    uint64_t ctr, step;
+-    if (slot >= 16U || !gThorGridReady) thor_entry09_reset();
+-    row = slot >> 2;
+-    col = slot & 3U;
+-    x = THOR_GRID_TILE_X0 + col * THOR_GRID_TILE_STEP_X;
+-    y = THOR_GRID_TILE_Y0 + row * THOR_GRID_TILE_STEP_Y;
+-    if (x + THOR_GRID_TILE_WIDTH > 1440U ||
+-        y + THOR_GRID_TILE_HEIGHT > 224U)
+-        thor_entry09_reset();
+-    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+-    if (((ctr >> 16) & 15ULL) > 10ULL) thor_entry09_reset();
+-    step = 4ULL << ((ctr >> 16) & 15ULL);
+-    for (uint32_t dy = 0; dy < THOR_GRID_TILE_HEIGHT; ++dy) {
+-        uint64_t va = THOR_GRID_ALIAS +
+-            ((uint64_t)(y + dy) * 1440ULL + x) * 4ULL;
+-        volatile uint32_t *p = base +
+-            (uint64_t)(y + dy) * 1440ULL + x;
+-        for (uint32_t dx = 0; dx < THOR_GRID_TILE_WIDTH; ++dx)
+-            p[dx] = rgb;
+-        uint64_t first = va & ~(step - 1ULL);
+-        uint64_t end = va + THOR_GRID_TILE_WIDTH * 4ULL;
+-        for (uint64_t clean = first; clean < end; clean += step)
+-            __asm__ volatile("dc cvac, %0" : : "r"(clean) : "memory");
+-    }
+-    __asm__ volatile("dsb sy" ::: "memory");
++/* MEM04 text always writes through TTBR1's audited high framebuffer alias.
++ * 5x7 glyphs at scale 2 fit two rows in each 328x42 tile. */
++static void __attribute__((noinline))
++thor_mem04_grid_glyph(uint32_t x,uint32_t y,uint32_t glyph,uint32_t fg)
++{
++    volatile uint32_t *const fb=(volatile uint32_t *)(uintptr_t)THOR_GRID_ALIAS;
++    if(glyph>=36U || x+10U>1440U || y+14U>224U) thor_entry09_reset();
++    for(uint32_t row=0;row<7U;row++)
++        for(uint32_t col=0;col<5U;col++)
++            if(thor_mem04_font[glyph][row]&(1U<<(4U-col)))
++                for(uint32_t dy=0;dy<2U;dy++)
++                    for(uint32_t dx=0;dx<2U;dx++)
++                        fb[(y+row*2U+dy)*1440U+x+col*2U+dx]=fg;
++}
++static void __attribute__((noinline))
++thor_mem04_grid_text(uint32_t slot,uint32_t rgb)
++{
++    uint32_t x=THOR_GRID_TILE_X0+(slot&3U)*THOR_GRID_TILE_STEP_X;
++    uint32_t y=THOR_GRID_TILE_Y0+(slot>>2)*THOR_GRID_TILE_STEP_Y;
++    uint32_t fg=rgb==0x00202020U?0x00e0e0e0U:0x00101018U;
++    static const char wait[8]="WAIT";
++    const char *label=thor_mem04_labels[slot];
++    const char *state=rgb==0x00202020U?wait:thor_mem04_states[slot];
++    thor_mem04_grid_glyph(x+10U,y+4U,0U,fg);
++    thor_mem04_grid_glyph(x+22U,y+4U,slot,fg); /* 00..0F, hexadecimal */
++    for(uint32_t i=0;i<15U;i++) {
++        uint32_t c=(uint8_t)label[i];
++        if(c==0U)break;
++        if(c>='0' && c<='9')thor_mem04_grid_glyph(x+46U+i*12U,y+4U,c-'0',fg);
++        if(c>='A' && c<='Z')thor_mem04_grid_glyph(x+46U+i*12U,y+4U,c-'A'+10U,fg);
++    }
++    for(uint32_t i=0;i<7U;i++) {
++        uint32_t c=(uint8_t)state[i];
++        if(c==0U)break;
++        if(c>='0' && c<='9')thor_mem04_grid_glyph(x+10U+i*12U,y+24U,c-'0',fg);
++        if(c>='A' && c<='Z')thor_mem04_grid_glyph(x+10U+i*12U,y+24U,c-'A'+10U,fg);
++    }
++}
++
++static void __attribute__((noinline))
++thor_vm_grid_paint(uint32_t slot,uint32_t rgb)
++{
++    volatile uint32_t *const base=(volatile uint32_t *)(uintptr_t)THOR_GRID_ALIAS;
++    uint32_t x,y;
++    uint64_t ctr,step;
++    if(slot>=16U || !gThorGridReady ||
++        (rgb!=0x00202020U && rgb!=thor_mem04_palette[slot]))thor_entry09_reset();
++    x=THOR_GRID_TILE_X0+(slot&3U)*THOR_GRID_TILE_STEP_X;
++    y=THOR_GRID_TILE_Y0+(slot>>2)*THOR_GRID_TILE_STEP_Y;
++    if(x+THOR_GRID_TILE_WIDTH>1440U || y+THOR_GRID_TILE_HEIGHT>224U)thor_entry09_reset();
++    __asm__ volatile("mrs %0, ctr_el0":"=r"(ctr));
++    if(((ctr>>16)&15ULL)>10ULL)thor_entry09_reset();
++    step=4ULL<<((ctr>>16)&15ULL);
++    for(uint32_t dy=0;dy<THOR_GRID_TILE_HEIGHT;dy++) {
++        volatile uint32_t *p=base+(uint64_t)(y+dy)*1440ULL+x;
++        for(uint32_t dx=0;dx<THOR_GRID_TILE_WIDTH;dx++)p[dx]=rgb;
++    }
++    thor_mem04_grid_text(slot,rgb);
++    /* Flush after BOTH background and glyph stores, never before the text. */
++    for(uint32_t dy=0;dy<THOR_GRID_TILE_HEIGHT;dy++) {
++        uint64_t va=THOR_GRID_ALIAS+((uint64_t)(y+dy)*1440ULL+x)*4ULL;
++        uint64_t first=va&~(step-1ULL),end=va+THOR_GRID_TILE_WIDTH*4ULL;
++        for(uint64_t clean=first;clean<end;clean+=step)
++            __asm__ volatile("dc cvac, %0"::"r"(clean):"memory");
++    }
++    __asm__ volatile("dsb sy":::"memory");
+ }
+ 
+ static void __attribute__((noinline))
+ thor_vm_grid_stage(uint32_t slot, uint32_t rgb)
+ {
+     if (!gThorGridReady || slot >= 16U ||
++        rgb != thor_mem04_palette[slot] ||
+         gThorGridMask != ((1U << slot) - 1U))
+         thor_entry09_reset();
+     thor_vm_grid_paint(slot, rgb);
+@@ -783,10 +821,10 @@
+     for (uint32_t tile = 0; tile < 16U; ++tile)
+         thor_vm_grid_paint(tile, 0x00202020U);
+     /* Baseline proofs already completed before high framebuffer alias. */
+-    thor_vm_grid_stage(0U, 0x0000ff00U); /* pre-VM and TTBR1 setup */
+-    thor_vm_grid_stage(1U, 0x0000ffffU); /* TTBR1 live */
+-    thor_vm_grid_stage(2U, 0x00ffffffU); /* high exception/root valid */
+-    thor_vm_grid_stage(3U, 0x008080ffU); /* high alias installed */
++    thor_vm_grid_stage(0U, THOR_MEM04_COLOR_00); /* pre-VM and TTBR1 setup */
++    thor_vm_grid_stage(1U, THOR_MEM04_COLOR_01); /* TTBR1 live */
++    thor_vm_grid_stage(2U, THOR_MEM04_COLOR_02); /* high exception/root valid */
++    thor_vm_grid_stage(3U, THOR_MEM04_COLOR_03); /* high alias installed */
+ }
+ 
+ /* Called while original TTBR0 still works, after HW04 verified an all-zero
+@@ -999,7 +1037,7 @@
+     /* Reaching this marker means native XNU invalid-TTBR0 install, TLB
+      * invalidation, kva_active and both high physmap pointer fixes ran. */
+     /* HW10: separate permanent PASS cell for the complete pointer guard. */
+-    thor_vm_grid_stage(6U, 0x00ff8000U); /* orange */
++    thor_vm_grid_stage(6U, THOR_MEM04_COLOR_06); /* orange */
+ 
+     /* Yellow input checkpoint already captured before the guard. */
+     return;
+@@ -1032,11 +1070,10 @@
+ /* The only HW09 stop is AFTER actual native arm_vm_auxkc_init returned false,
+  * kernelcache bounds and fields were computed, and dynamic_memory_begin was
+  * rounded. It must NEVER call pmap_bootstrap before a separate HW10 audit. */
+-static void __attribute__((noinline, noreturn))
++static void __attribute__((noinline))
+ thor_vm_hw09_pre_pmap_gate(boot_args *args, vm_map_address_t next)
+ {
+     uint64_t ttbr0, ttbr1, sp, vbar;
+-    uint64_t freq, start, last, now, stall = 0;
+     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
+     __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
+     __asm__ volatile("mrs %0, vbar_el1" : "=r"(vbar));
+@@ -1086,22 +1123,157 @@
+             THOR_GRID_ALIAS + THOR_GRID_TOTAL_PIXELS * 4ULL - 1,
+             THOR_GRID_FB_START + THOR_GRID_TOTAL_PIXELS * 4ULL - 1))
+         thor_entry09_reset();
+-    thor_vm_grid_stage(10U, 0x00ffffffU);
+-
+-    /* Bounded 12s user recording window, then stackless PSCI reboot. */
+-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+-    if (freq != 19200000ULL) thor_entry09_reset();
+-    __asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(start));
+-    last = start;
+-    for (uint32_t i = 0; i < 0x40000000U; ++i) {
+-        __asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(now));
+-        if (now == last) {
+-            if (++stall > 4096ULL) break;
+-        } else {
+-            stall = 0;
+-        }
+-        if (now - start >= freq * 12ULL) break;
+-        last = now;
++    thor_vm_grid_stage(10U, THOR_MEM04_COLOR_0A);
++
++}
++
++/* MEM04 keeps pmap metadata separate from the earlier pure-page-table ledger.
++ * No ordinary post-retirement alloc_ptpage path is enabled in this experiment. */
++static volatile uint64_t gThorMem04PmapStart;
++static volatile uint64_t gThorMem04PmapEnd;
++static volatile uint32_t gThorMem04PmapWrites;
++extern void thor_mem04_pmap_native_check(uint64_t first,uint64_t next);
++extern void thor_mem04_pmap_write_guard(uint64_t first,uint64_t end,uint32_t phase);
++
++static void __attribute__((noinline))
++thor_mem04_ram_rw(uint64_t pa)
++{
++    uint64_t par,va=phystokv(pa);
++    if((va>>48)!=0xffffULL)thor_entry09_reset();
++    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1"
++        :"=r"(par):"r"(va):"memory");
++    /* Native physmap RAM is outer-shareable normal WB (FF or FE), unlike FB. */
++    if((par&1ULL) || (par&0x000ffffffffff000ULL)!=(pa&~0xfffULL) ||
++        (par&0x180ULL)!=0x100ULL || ((par>>56)!=0xffULL && (par>>56)!=0xfeULL))
++        thor_entry09_reset();
++}
++static void __attribute__((noinline))
++thor_mem04_protected_before(uint64_t va,uint64_t bytes,uint64_t floor)
++{
++    uint64_t par,pa,end_par;
++    if(bytes==0 || va+bytes-1ULL<va)thor_entry09_reset();
++    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1":"=r"(par):"r"(va):"memory");
++    uint64_t last=va+bytes-1ULL;
++    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1":"=r"(end_par):"r"(last):"memory");
++    pa=(par&0x000ffffffffff000ULL)|(va&0xfffULL);
++    if((par&1ULL) || (end_par&1ULL) || pa<gPhysBase || pa>=floor || bytes>floor-pa ||
++        ((end_par&0x000ffffffffff000ULL)|(last&0xfffULL))!=pa+bytes-1ULL)
++        thor_entry09_reset();
++}
++
++/* Called immediately BEFORE each real native dynamic metadata memset. */
++void __attribute__((noinline))
++thor_mem04_pmap_write_guard(uint64_t first,uint64_t end,uint32_t phase)
++{
++    uint64_t ttbr0,ttbr1,base=gThorMem04PmapStart,limit=gThorMem04PmapEnd;
++    __asm__ volatile("mrs %0, ttbr0_el1":"=r"(ttbr0));
++    __asm__ volatile("mrs %0, ttbr1_el1":"=r"(ttbr1));
++    if(!kva_active || PAGE_SHIFT!=12 || PAGE_SIZE!=ARM_PGBYTES ||
++        gThorGridMask!=0xfffU || base!=gThorEntry09VmReport.final_avail ||
++        limit<base || limit-base!=THOR_MEM04_PMAP_TOTAL_PAGES*ARM_PGBYTES ||
++        limit>avail_end || avail_end!=gPhysBase+THOR_MEM04_PMAP_RAM_BYTES ||
++        (ttbr0&TTBR_BADDR_MASK)!=(invalid_ttep&TTBR_BADDR_MASK) ||
++        (ttbr1&TTBR_BADDR_MASK)!=(cpu_ttep&TTBR_BADDR_MASK) ||
++        first<base || end<=first || end>limit || ((first|end)&(ARM_PGBYTES-1ULL)))
++        thor_entry09_reset();
++    if(phase==1U) {
++        if(gThorMem04PmapWrites!=0 || first!=base ||
++            end!=base+THOR_MEM04_PMAP_DATA_PAGES*ARM_PGBYTES)thor_entry09_reset();
++    } else if(phase==2U) {
++        if(gThorMem04PmapWrites!=1U || first!=base+THOR_MEM04_PMAP_DATA_PAGES*ARM_PGBYTES ||
++            end!=limit)thor_entry09_reset();
++    } else thor_entry09_reset();
++    for(uint64_t pa=first;pa<end;pa+=ARM_PGBYTES)thor_mem04_ram_rw(pa);
++    thor_mem04_ram_rw(end-1ULL);
++    gThorMem04PmapWrites|=1U<<(phase-1U);
++}
++static void __attribute__((noinline))
++thor_mem04_pmap_enter(boot_args *args,vm_map_address_t next)
++{
++    DTEntry defaults=NULL;
++    const void *prop=NULL;
++    unsigned int size=0;
++    uint64_t ttbr0,ttbr1,vbar,sp,daif,first=avail_start;
++    static const char *const names[5]={"pmap-max-asids","pmap-io-ranges",
++        "pmap-pv-count","pmap-kern-pv-count","pmap-kern-pv-min"};
++    __asm__ volatile("mrs %0, ttbr0_el1":"=r"(ttbr0));
++    __asm__ volatile("mrs %0, ttbr1_el1":"=r"(ttbr1));
++    __asm__ volatile("mrs %0, vbar_el1":"=r"(vbar));
++    __asm__ volatile("mrs %0, daif":"=r"(daif));
++    __asm__ volatile("mov %0, sp":"=r"(sp));
++    if(args!=thor_entry09_vm_args || PAGE_SHIFT!=12 || PAGE_SIZE!=ARM_PGBYTES ||
++        args->memSize!=THOR_MEM04_PMAP_RAM_BYTES || mem_size!=args->memSize ||
++        gPhysSize!=args->memSize || gPhysBase>~0ULL-THOR_MEM04_PMAP_RAM_BYTES ||
++        avail_end!=gPhysBase+THOR_MEM04_PMAP_RAM_BYTES ||
++        !kva_active || gThorGridMask!=0x7ffU || gThorMem04PmapStart ||
++        gThorMem04PmapEnd || gThorMem04PmapWrites ||
++        first!=gThorEntry09VmReport.final_avail || first<args->topOfKernelData ||
++        first<arm_vm_kernelcache_phys_end || (first&(ARM_PGBYTES-1ULL)) ||
++        first>avail_end || avail_end-first<THOR_MEM04_PMAP_TOTAL_PAGES*ARM_PGBYTES ||
++        next!=ROUND_TWIG(physmap_end) || (sp>>48)!=0xffffULL ||
++        (daif&0x3c0ULL)!=0x3c0ULL || vbar!=(uint64_t)(uintptr_t)&LowExceptionVectorBase ||
++        (ttbr0&TTBR_BADDR_MASK)!=(invalid_ttep&TTBR_BADDR_MASK) ||
++        (ttbr1&TTBR_BADDR_MASK)!=(cpu_ttep&TTBR_BADDR_MASK))thor_entry09_reset();
++    if(SecureDTLookupEntry(NULL,"/defaults",&defaults)!=kSuccess || defaults==NULL)
++        thor_entry09_reset();
++    for(uint32_t i=0;i<5U;i++)
++        if(SecureDTGetProperty(defaults,names[i],&prop,&size)==kSuccess)thor_entry09_reset();
++    /* Keep live args/ADT, bootstrap pool, kernel image and current stack below slab. */
++    thor_mem04_protected_before((uint64_t)(uintptr_t)args,sizeof(*args),first);
++    thor_mem04_protected_before((uint64_t)(uintptr_t)args->deviceTreeP,args->deviceTreeLength,first);
++    thor_mem04_protected_before((uint64_t)(uintptr_t)bootstrap_pagetables,sizeof(bootstrap_pagetables),first);
++    thor_mem04_protected_before(sp,8ULL,first);
++    for(uint32_t i=0;i<THOR_MEM04_PMAP_TOTAL_PAGES;i++)thor_mem04_ram_rw(first+i*ARM_PGBYTES);
++    thor_mem04_ram_rw(first+THOR_MEM04_PMAP_TOTAL_PAGES*ARM_PGBYTES-1ULL);
++    gThorMem04PmapStart=first;
++    gThorMem04PmapEnd=first+THOR_MEM04_PMAP_TOTAL_PAGES*ARM_PGBYTES;
++    thor_vm_grid_stage(11U,THOR_MEM04_COLOR_0B); /* native PMAP call is NEXT */
++}
++static void __attribute__((noinline,noreturn))
++thor_mem04_pmap_finish(boot_args *args,vm_map_address_t next)
++{
++    uint64_t ttbr0,ttbr1,vbar,sp,freq,start,last,now,stall=0;
++    const uint64_t leaf=ARM_PTE_TYPE_VALID|ARM_PTE_AF|ARM_PTE_SH(SH_INNER_MEMORY)|
++        ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITETHRU)|ARM_PTE_AP(AP_RWNA)|ARM_PTE_PNX|ARM_PTE_NX;
++    __asm__ volatile("mrs %0, ttbr0_el1":"=r"(ttbr0));
++    __asm__ volatile("mrs %0, ttbr1_el1":"=r"(ttbr1));
++    __asm__ volatile("mrs %0, vbar_el1":"=r"(vbar));
++    __asm__ volatile("mov %0, sp":"=r"(sp));
++    if(args!=thor_entry09_vm_args || !kva_active || gThorGridMask!=0x1fffU ||
++        gThorMem04PmapWrites!=3U || avail_start!=gThorMem04PmapEnd ||
++        gThorMem04PmapEnd-gThorMem04PmapStart!=THOR_MEM04_PMAP_TOTAL_PAGES*ARM_PGBYTES ||
++        avail_start>avail_end || avail_end!=gPhysBase+THOR_MEM04_PMAP_RAM_BYTES ||
++        gThorHw07L3==NULL || (sp>>48)!=0xffffULL ||
++        vbar!=(uint64_t)(uintptr_t)&LowExceptionVectorBase ||
++        cpu_tte!=(tt_entry_t *)(uintptr_t)phystokv(cpu_ttep) ||
++        invalid_tte!=(tt_entry_t *)(uintptr_t)phystokv(invalid_ttep) ||
++        (ttbr0&TTBR_BADDR_MASK)!=(invalid_ttep&TTBR_BADDR_MASK) ||
++        (ttbr1&TTBR_BADDR_MASK)!=(cpu_ttep&TTBR_BADDR_MASK) ||
++        thor_vm_s1e1r_ok(gPhysBase) || thor_vm_s1e1r_ok(THOR_GRID_FB_START) ||
++        !thor_vm_s1e1r_ok(sp) || !thor_vm_s1e1r_ok(vbar) ||
++        !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)&thor_mem04_pmap_finish))thor_entry09_reset();
++    thor_mem04_pmap_native_check(gThorMem04PmapStart,next);
++    for(uint32_t i=0;i<512U;i++) {
++        uint64_t expected=0;
++        if(i<THOR_GRID_FB_PAGES)expected=(THOR_GRID_FB_START+i*ARM_PGBYTES)|leaf;
++        else if(i>=THOR_HW07_L3_START && i<THOR_HW07_L3_START+THOR_HW07_FB_PAGES)
++            expected=(THOR_HW07_FB_START+(i-THOR_HW07_L3_START)*ARM_PGBYTES)|leaf;
++        if(gThorHw07L3[i]!=expected)thor_entry09_reset();
++    }
++    for(uint32_t i=0;i<THOR_GRID_FB_PAGES;i++)
++        if(!thor_hw07_writable_pa(THOR_GRID_ALIAS+i*ARM_PGBYTES,THOR_GRID_FB_START+i*ARM_PGBYTES))thor_entry09_reset();
++    for(uint32_t i=0;i<THOR_HW07_FB_PAGES;i++)
++        if(!thor_hw07_writable_pa(THOR_HW07_ALIAS+i*ARM_PGBYTES,THOR_HW07_FB_START+i*ARM_PGBYTES))thor_entry09_reset();
++    for(uint32_t i=0;i<THOR_MEM04_PMAP_TOTAL_PAGES;i++)thor_mem04_ram_rw(gThorMem04PmapStart+i*ARM_PGBYTES);
++    thor_vm_grid_stage(13U,THOR_MEM04_COLOR_0D); /* roots, metadata, aliases verified */
++    /* No return: old allocator rejects kva_active and LOWGLOBAL slot2 is still FB. */
++    __asm__ volatile("mrs %0, cntfrq_el0":"=r"(freq));
++    if(freq!=19200000ULL)thor_entry09_reset();
++    __asm__ volatile("isb\nmrs %0, cntvct_el0":"=r"(start));last=start;
++    for(uint32_t i=0;i<0x40000000U;i++) {
++        __asm__ volatile("isb\nmrs %0, cntvct_el0":"=r"(now));
++        if(now==last) { if(++stall>4096ULL)break; } else stall=0;
++        if(now-start>=freq*12ULL)break;last=now;
+     }
+     thor_entry09_reset();
+ }
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2189,14 +2189,14 @@
+ 
+ 	flush_mmu_tlb();
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+-	thor_vm_grid_stage(4U, 0x00ff00ffU); /* MAGENTA: native empty TTBR0 + TLBI */
++	thor_vm_grid_stage(4U, THOR_MEM04_COLOR_04); /* MAGENTA: native empty TTBR0 + TLBI */
+ #endif
+ 	kva_active = TRUE;
+ 	// global table pointers may need to be different due to physical aperture remapping
+ 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));
+ 	invalid_tte = (tt_entry_t*)(phystokv(invalid_ttep));
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+-	thor_vm_grid_stage(5U, 0x00ffff00U); /* YELLOW: actual pointer stores reached */
++	thor_vm_grid_stage(5U, THOR_MEM04_COLOR_05); /* YELLOW: actual pointer stores reached */
+ 	thor_vm_hw09_post_rebind_gate(args); /* ORANGE only after full guard passes */
+ #endif
+ 
+@@ -2234,7 +2234,7 @@
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+ 	/* HW09 runs only the verified no-AuxKC path, no unbounded fixups. */
+ 	if (auxkc_mh != 0 || auxkc_base != 0) thor_entry09_reset();
+-	thor_vm_grid_stage(7U, 0x000088ffU); /* BLUE: native AuxKC call is next */
++	thor_vm_grid_stage(7U, THOR_MEM04_COLOR_07); /* BLUE: native AuxKC call is next */
+ #endif
+ 	if (arm_vm_auxkc_init()) {
+ 		if (segLOWESTROAuxKC < segLOWESTRO) {
+@@ -2252,7 +2252,7 @@
+ 		flush_mmu_tlb();
+ 	}
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+-	thor_vm_grid_stage(8U, 0x0000ff88U); /* MINT: native AuxKC returned */
++	thor_vm_grid_stage(8U, THOR_MEM04_COLOR_08); /* MINT: native AuxKC returned */
+ #endif
+ 
+ 	sane_size = mem_size - (avail_start - gPhysBase);
+@@ -2273,7 +2273,7 @@
+ 
+ 	dynamic_memory_begin = ROUND_TWIG(dynamic_memory_begin);
+ #if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
+-	thor_vm_grid_stage(9U, 0x008800ffU); /* VIOLET: metadata & rounding done */
++	thor_vm_grid_stage(9U, THOR_MEM04_COLOR_09); /* VIOLET: metadata & rounding done */
+ 	thor_vm_hw09_pre_pmap_gate(args, dynamic_memory_begin); /* WHITE only after guards */
+ #endif
+ #if defined(KERNEL_INTEGRITY_CTRR) && defined(CONFIG_XNUPOST)
+@@ -2303,7 +2303,14 @@
+     }
+ #endif
+ #endif
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_mem04_pmap_enter(args,dynamic_memory_begin);
++#endif
+ 	pmap_bootstrap(dynamic_memory_begin);
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	thor_vm_grid_stage(12U,THOR_MEM04_COLOR_0C); /* actual native PMAP returned */
++	thor_mem04_pmap_finish(args,dynamic_memory_begin); /* bounded and noreturn */
++#endif
+ 
+ 	disable_preemption();
+ 
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2296,6 +2296,17 @@
+ 	asid_bitmap = (bitmap_t*)phystokv(avail_start);
+ 	avail_start = round_page(avail_start + asid_table_size);
+ 
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#if XNU_MONITOR || HAS_GUARDED_IO_FILTER || KASAN || PMAP_CS_PPL_MONITOR
++#error MEM04 requires the reviewed native non-MONITOR pmap configuration
++#endif
++	_Static_assert(MAX_ASIDS==2048, "MEM04 default ASID count");
++	extern void thor_mem04_pmap_write_guard(uint64_t,uint64_t,uint32_t);
++	if(PAGE_SHIFT!=12 || pmap_max_asids!=2048U || asid_table_size!=256U) {
++		extern void thor_entry09_reset(void) __attribute__((noreturn));thor_entry09_reset();
++	}
++	thor_mem04_pmap_write_guard(pmap_struct_start,avail_start,2U);
++#endif
+ 	memset((char *)phystokv(pmap_struct_start), 0, avail_start - pmap_struct_start);
+ 
+ 	vm_first_phys = gPhysBase;
+@@ -2369,6 +2380,24 @@
+ 	 */
+ 	avail_start = round_page(avail_start);
+ }
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++extern void thor_mem04_pmap_native_check(uint64_t first,uint64_t next);
++void __attribute__((noinline))
++thor_mem04_pmap_native_check(uint64_t first,uint64_t next)
++{
++	extern void thor_entry09_reset(void) __attribute__((noreturn));
++	if(kernel_pmap->tte!=cpu_tte || kernel_pmap->ttep!=cpu_ttep ||
++	    !kernel_pmap->nx_enabled || !kernel_pmap->is_64bit || kernel_pmap->type!=PMAP_TYPE_KERNEL ||
++	    kernel_pmap->hw_asid!=0 || kernel_pmap->sw_asid!=0 || pmap_max_asids!=2048U ||
++	    vm_first_phys!=gPhysBase || vm_last_phys!=trunc_page(avail_end) ||
++	    virtual_space_start!=next || virtual_space_end!=VM_MAX_KERNEL_ADDRESS ||
++	    (uint64_t)(uintptr_t)asid_bitmap!=phystokv(first+42ULL*ARM_PGBYTES) ||
++	    current_thread()==THREAD_NULL || current_thread()->machine.CpuDatap==NULL)
++		thor_entry09_reset();
++	for(unsigned i=0;i<32U;i++)if(((volatile const uint64_t *)asid_bitmap)[i]!=~0ULL)thor_entry09_reset();
++}
++#endif
+ 
+ #if XNU_MONITOR
+ 
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -693,6 +693,21 @@
+ 	pt_desc_t *ptd_root_table = (pt_desc_t *)phystokv(avail_start);
+ 	avail_start = round_page(avail_start + ptd_root_table_size);
+ 
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++#if XNU_MONITOR || HAS_GUARDED_IO_FILTER || KASAN
++#error MEM04 requires the reviewed native non-MONITOR pmap configuration
++#endif
++	_Static_assert(sizeof(pp_attr_t)==2 && sizeof(pv_entry_t *)==8, "MEM04 pmap metadata ABI");
++	_Static_assert(sizeof(pt_desc_t)==64 && sizeof(ptd_info_t)==4 && PT_INDEX_MAX==4, "MEM04 PTD ABI");
++	_Static_assert(MAX_L2_CLINE==6, "MEM04 PTD cache line ABI");
++	extern void thor_mem04_pmap_write_guard(uint64_t,uint64_t,uint32_t);
++	if(PAGE_SHIFT!=12 || mem_size!=(64ULL<<20) || pp_attr_table_size!=32768U ||
++	    pv_head_size!=131072U || ptd_root_table_size!=8192U || ptd_per_page!=51U ||
++	    num_ptd_pages!=2U || io_attr_table_size!=0U) {
++		extern void thor_entry09_reset(void) __attribute__((noreturn));thor_entry09_reset();
++	}
++	thor_mem04_pmap_write_guard(pmap_struct_start,avail_start,1U);
++#endif
+ 	memset((char *)phystokv(pmap_struct_start), 0, avail_start - pmap_struct_start);
+ 
+ 	/* This function assumes that ptd_root_table has been zeroed out already. */
+--- /dev/null
++++ b/osfmk/arm64/thor_mem04_grid_contract.h
+@@ -0,0 +1,68 @@
++/* MEM04 display contract. IDs, labels and states carry meaning; color is auxiliary.
++ * Compile-time fixed rows/columns remain inside the audited 315-page high alias. */
++#ifndef THOR_MEM04_GRID_CONTRACT_H
++#define THOR_MEM04_GRID_CONTRACT_H
++#define THOR_MEM04_COLOR_00 0x0065d46eU
++#define THOR_MEM04_COLOR_01 0x0048c8e8U
++#define THOR_MEM04_COLOR_02 0x00ff8a65U
++#define THOR_MEM04_COLOR_03 0x00b39ddbU
++#define THOR_MEM04_COLOR_04 0x00ec70cfU
++#define THOR_MEM04_COLOR_05 0x00e3bd45U
++#define THOR_MEM04_COLOR_06 0x00f79a38U
++#define THOR_MEM04_COLOR_07 0x005c91f5U
++#define THOR_MEM04_COLOR_08 0x0054bda2U
++#define THOR_MEM04_COLOR_09 0x00a566a8U
++#define THOR_MEM04_COLOR_0A 0x00d6dee8U
++#define THOR_MEM04_COLOR_0B 0x00d7656bU
++#define THOR_MEM04_COLOR_0C 0x00a8ad52U
++#define THOR_MEM04_COLOR_0D 0x00469dadU
++#define THOR_MEM04_COLOR_0E 0x00ba9970U
++#define THOR_MEM04_COLOR_0F 0x00d19bbbU
++static const uint32_t thor_mem04_palette[16] = {
++ THOR_MEM04_COLOR_00, THOR_MEM04_COLOR_01, THOR_MEM04_COLOR_02, THOR_MEM04_COLOR_03, THOR_MEM04_COLOR_04, THOR_MEM04_COLOR_05, THOR_MEM04_COLOR_06, THOR_MEM04_COLOR_07, THOR_MEM04_COLOR_08, THOR_MEM04_COLOR_09, THOR_MEM04_COLOR_0A, THOR_MEM04_COLOR_0B, THOR_MEM04_COLOR_0C, THOR_MEM04_COLOR_0D, THOR_MEM04_COLOR_0E, THOR_MEM04_COLOR_0F
++};
++static const char thor_mem04_labels[16][16] = {
++ "PREVM", "TTBR1", "VBAR ROOT", "FB ALIAS", "TTBR0 OFF", "KVA PTRS", "REBIND OK", "AUX CALL", "AUX RETURN", "METADATA", "PRE PMAP", "PMAP CALL", "PMAP RETURN", "PMAP GUARD", "RESERVED", "RESERVED"
++};
++static const char thor_mem04_states[16][8] = {
++ "PASS", "PASS", "PASS", "PASS", "PASS", "PASS", "PASS", "CALL", "RETURN", "PASS", "PASS", "CALL", "RETURN", "PASS", "WAIT", "WAIT"
++};
++static const uint8_t thor_mem04_font[36][7] = {
++ {14,17,19,21,25,17,14},
++ {4,12,4,4,4,4,14},
++ {14,17,1,2,4,8,31},
++ {30,1,1,14,1,1,30},
++ {2,6,10,18,31,2,2},
++ {31,16,16,30,1,1,30},
++ {14,16,16,30,17,17,14},
++ {31,1,2,4,8,8,8},
++ {14,17,17,14,17,17,14},
++ {14,17,17,15,1,1,14},
++ {14,17,17,31,17,17,17},
++ {30,17,17,30,17,17,30},
++ {14,17,16,16,16,17,14},
++ {30,17,17,17,17,17,30},
++ {31,16,16,30,16,16,31},
++ {31,16,16,30,16,16,16},
++ {14,17,16,23,17,17,15},
++ {17,17,17,31,17,17,17},
++ {14,4,4,4,4,4,14},
++ {7,2,2,2,18,18,12},
++ {17,18,20,24,20,18,17},
++ {16,16,16,16,16,16,31},
++ {17,27,21,21,17,17,17},
++ {17,25,25,21,19,19,17},
++ {14,17,17,17,17,17,14},
++ {30,17,17,30,16,16,16},
++ {14,17,17,17,21,18,13},
++ {30,17,17,30,20,18,17},
++ {15,16,16,14,1,1,30},
++ {31,4,4,4,4,4,4},
++ {17,17,17,17,17,17,14},
++ {17,17,17,17,17,10,4},
++ {17,17,17,21,21,27,17},
++ {17,17,10,4,10,17,17},
++ {17,17,10,4,4,4,4},
++ {31,1,2,4,8,16,31},
++};
++#endif
+--- /dev/null
++++ b/osfmk/arm64/thor_mem04_pmap_contract.h
+@@ -0,0 +1,8 @@
++/* MEM04 native non-MONITOR 4KiB/64MiB pmap allocation contract. */
++#ifndef THOR_MEM04_PMAP_CONTRACT_H
++#define THOR_MEM04_PMAP_CONTRACT_H
++#define THOR_MEM04_PMAP_DATA_PAGES 42U
++#define THOR_MEM04_PMAP_TOTAL_PAGES 43U
++#define THOR_MEM04_PMAP_ASIDS 2048U
++#define THOR_MEM04_PMAP_RAM_BYTES (64ULL << 20)
++#endif

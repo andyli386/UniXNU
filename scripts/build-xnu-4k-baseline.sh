@@ -35,7 +35,14 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = mem03 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = mem04 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzzz-thor-vm-mem04-readable-pmap-frontier.patch"
+    grep -q 'thor_mem04_grid_text(slot,rgb)' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -q 'thor_mem04_pmap_enter(args,dynamic_memory_begin)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    grep -q 'thor_mem04_pmap_finish(args,dynamic_memory_begin)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
+    grep -q 'thor_mem04_pmap_write_guard(pmap_struct_start,avail_start,1U)' .cache/xnu-work/osfmk/arm/pmap/pmap_data.c
+    grep -q 'thor_mem04_pmap_write_guard(pmap_struct_start,avail_start,2U)' .cache/xnu-work/osfmk/arm/pmap/pmap.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = mem03 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzz-thor-vm-mem03-fb-coverage-diagnostics.patch"
     grep -q '#define THOR_MEM03_FB_PAGES 315' .cache/xnu-work/osfmk/arm64/thor_mem03_fb_contract.h
     grep -q 'mov     w16, #THOR_MEM03_FB_PAGES' .cache/xnu-work/osfmk/arm64/thor_entry09_early.inc.S
@@ -601,6 +608,8 @@ EXTRA_MAKE_ARGS+=("arm_init.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 EXTRA_MAKE_ARGS+=("pe_identify_machine.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 EXTRA_MAKE_ARGS+=("machine_routines.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 EXTRA_MAKE_ARGS+=("arm_vm_init.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
+EXTRA_MAKE_ARGS+=("pmap.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
+EXTRA_MAKE_ARGS+=("pmap_data.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 EXTRA_MAKE_ARGS+=("timer_call.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 THOR_EARLY_C_STAMP=$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/.thor-entry09-mode
 if [ "$(cat "$THOR_EARLY_C_STAMP" 2>/dev/null || echo 0)" != "$THOR_EARLY_C" ]; then

@@ -35,7 +35,13 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = hw11 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = mem03 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzz-thor-vm-mem03-fb-coverage-diagnostics.patch"
+    grep -q '#define THOR_MEM03_FB_PAGES 315' .cache/xnu-work/osfmk/arm64/thor_mem03_fb_contract.h
+    grep -q 'mov     w16, #THOR_MEM03_FB_PAGES' .cache/xnu-work/osfmk/arm64/thor_entry09_early.inc.S
+    grep -q 'THOR_GRID_FB_PAGES THOR_MEM03_FB_PAGES' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+    grep -q 'thor_mem03_probe(pa,pa,0x42U,i)' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = hw11 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzz-thor-vm-hw11-large-grid-3x.patch"
     grep -q 'THOR_GRID_FB_PAGES 315U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c
     grep -q 'THOR_GRID_TILE_HEIGHT 42U' .cache/xnu-work/osfmk/arm64/thor_entry09_vm.inc.c

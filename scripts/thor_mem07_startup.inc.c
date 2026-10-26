@@ -129,19 +129,18 @@ thor_mem07_wait(uint32_t seconds)
     }
 }
 
-void __attribute__((noinline, noreturn))
+void __attribute__((noinline))
 thor_mem07_kprintf_returned(boot_args *args)
 {
     thor_mem07_invariants(args, 3U);
     thor_mem07_startup_state(1U);
     thor_mem07_serial_state(1U);
     thor_mem07_kprintf_state(1U);
+    if (PE_state.bootArgs != args || args->CommandLine[0] != 0)
+        thor_entry09_reset();
     gThorMem07Phase = 4U;
     gThorMem07View = 5U;
     thor_vm_grid_stage(15U, THOR_MEM04_COLOR_0F);
-    thor_mem07_wait(12U);
-    thor_mem07_invariants(args, 4U);
-    thor_mem07_view(6U);
-    thor_mem07_wait(1U);
-    thor_entry09_reset();
+    thor_mem08_log_begin();
+    thor_mem07_view(7U);
 }

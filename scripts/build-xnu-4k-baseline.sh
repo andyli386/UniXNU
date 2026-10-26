@@ -634,7 +634,7 @@ if [ "${THOR_VM_STAGE:-hw06}" = mem07 ] || [ "${THOR_VM_STAGE:-hw06}" = mem08 ];
   EXTRA_MAKE_ARGS+=("pe_kprintf.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 fi
 if [ "${THOR_VM_STAGE:-hw06}" = mem08 ]; then
-  for THOR_LOG_OBJECT in log log_queue printf subr_log rtclock; do
+  for THOR_LOG_OBJECT in log log_queue printf subr_log rtclock arm_init arm_vm_init pe_kprintf pe_serial startup; do
     EXTRA_MAKE_ARGS+=("${THOR_LOG_OBJECT}.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C -I$ROOT/.cache/xnu-work/osfmk -fstack-usage")
   done
   for THOR_LOG_OBJECT in log_encode clock subr_prf lock_ticket; do

@@ -17,14 +17,15 @@ t=(B/'libkern/os/log.c').read_text()
 def replace(a,b):
  global t
  assert t.count(a)==1,a;t=t.replace(a,b)
-replace('\tif (!bsd_log_lock(safe)) {',block('\tthor_mem08_log_message_guard(format, safe, logging, addcr, msgbufreplay, newlogline);\n')+'\tif (!bsd_log_lock(safe)) {')
+replace('\tif (!bsd_log_lock(safe)) {',block('\tif (thor_mem08_log_is_armed()) {\n\t\tthor_mem08_log_span_guard(&msgbufreplay, sizeof(msgbufreplay));\n\t\tthor_mem08_log_span_guard(&newlogline, sizeof(newlogline));\n\t}\n\tthor_mem08_log_message_guard(format, safe, logging, addcr, msgbufreplay, newlogline);\n')+'\tif (!bsd_log_lock(safe)) {')
 replace('\tcounter_inc(&oslog_msgbuf_msgcount);\n}', '\tcounter_inc(&oslog_msgbuf_msgcount);\n'+block('\tthor_mem08_log_message_done();\n')+'}')
 replace('\tcounter_inc(&oslog_p_total_msgcount);\n\n\tif (oslog == OS_LOG_DISABLED)',block('\tthor_mem08_log_dispatch_guard(oslog, fmt);\n')+'\tcounter_inc(&oslog_p_total_msgcount);\n\n\tif (oslog == OS_LOG_DISABLED)')
 replace('\t\t_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);\n\t}\n}', '\t\t_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);\n\t}\n'+block('\tthor_mem08_log_dispatch_done();\n')+'}')
 (S/'libkern/os/log.c').write_text(prefix+t+'\n'+block('#include <arm64/thor_mem08_log.inc.c>\n'))
 newnames=['thor_mem08_log_contract.h','thor_mem08_log.inc.c','thor_mem08_startup.inc.c']
 for name in newnames:shutil.copy2(R/'scripts'/name,S/'osfmk/arm64'/name)
-shutil.copy2(S/'osfmk/arm64/thor_mem07_contract.h',R/'scripts/thor_mem07_contract.h')
+for name in ['thor_mem07_contract.h','thor_mem07_startup.inc.c']:
+ shutil.copy2(S/'osfmk/arm64'/name,R/'scripts'/name)
 names={str(p.relative_to(B)) for p in B.rglob('*') if p.is_file()}
 names.update('osfmk/arm64/'+n for n in newnames)
 patch=''

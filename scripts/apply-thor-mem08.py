@@ -60,7 +60,7 @@ for name in paths[7:]:
  p=S/name;p.write_text(prefix+p.read_text())
 def block(code):return '#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C\n'+code+'#endif\n'
 log='libkern/os/log.c'
-update(log,'\tif (!bsd_log_lock(safe)) {',block('\tthor_mem08_log_message_guard(format, safe, logging, addcr, msgbufreplay, newlogline);\n')+'\tif (!bsd_log_lock(safe)) {')
+update(log,'\tif (!bsd_log_lock(safe)) {',block('\tif (thor_mem08_log_is_armed()) {\n\t\tthor_mem08_log_span_guard(&msgbufreplay, sizeof(msgbufreplay));\n\t\tthor_mem08_log_span_guard(&newlogline, sizeof(newlogline));\n\t}\n\tthor_mem08_log_message_guard(format, safe, logging, addcr, msgbufreplay, newlogline);\n')+'\tif (!bsd_log_lock(safe)) {')
 update(log,'\tcounter_inc(&oslog_msgbuf_msgcount);\n}', '\tcounter_inc(&oslog_msgbuf_msgcount);\n'+block('\tthor_mem08_log_message_done();\n')+'}')
 update(log,'\tcounter_inc(&oslog_p_total_msgcount);\n\n\tif (oslog == OS_LOG_DISABLED)',block('\tthor_mem08_log_dispatch_guard(oslog, fmt);\n')+'\tcounter_inc(&oslog_p_total_msgcount);\n\n\tif (oslog == OS_LOG_DISABLED)')
 update(log,'\t\t_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);\n\t}\n}', '\t\t_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);\n\t}\n'+block('\tthor_mem08_log_dispatch_done();\n')+'}')

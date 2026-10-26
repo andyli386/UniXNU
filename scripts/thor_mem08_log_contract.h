@@ -9,6 +9,7 @@ void thor_mem08_log_span_guard(const void *, uint64_t);
 void thor_mem08_log_begin(void);
 void thor_mem08_log_finished(void);
 void thor_mem08_log_confirm(void);
+uint32_t thor_mem08_log_is_armed(void);
 void thor_mem08_log_dispatch_guard(const void *, const char *);
 void thor_mem08_log_dispatch_done(void);
 void thor_mem08_log_message_guard(const char *, uint32_t, uint32_t,

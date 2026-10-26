@@ -54,17 +54,21 @@
  /*
   * Copyright (c) 2019-2023 Apple Inc. All rights reserved.
   */
-@@ -632,6 +635,9 @@
+@@ -632,6 +635,13 @@
  	static bool newlogline = true;
  	va_list args_copy;
  
 +#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	if (thor_mem08_log_is_armed()) {
++		thor_mem08_log_span_guard(&msgbufreplay, sizeof(msgbufreplay));
++		thor_mem08_log_span_guard(&newlogline, sizeof(newlogline));
++	}
 +	thor_mem08_log_message_guard(format, safe, logging, addcr, msgbufreplay, newlogline);
 +#endif
  	if (!bsd_log_lock(safe)) {
  		counter_inc(&oslog_msgbuf_dropped_msgcount);
  		return;
-@@ -718,6 +724,9 @@
+@@ -718,6 +728,9 @@
  	bsd_log_unlock();
  	logwakeup();
  	counter_inc(&oslog_msgbuf_msgcount);
@@ -74,7 +78,7 @@
  }
  
  static void
-@@ -769,6 +778,9 @@
+@@ -769,6 +782,9 @@
  _os_log_with_args_internal(os_log_t oslog, os_log_type_t type, const char *fmt,
      va_list args, uint64_t ts, void *addr, void *dso, bool driverKit, bool addcr)
  {
@@ -84,7 +88,7 @@
  	counter_inc(&oslog_p_total_msgcount);
  
  	if (oslog == OS_LOG_DISABLED) {
-@@ -793,6 +805,9 @@
+@@ -793,6 +809,9 @@
  		const uint16_t sid = oslog->ol_subsystem.ols_id;
  		_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);
  	}
@@ -94,7 +98,7 @@
  }
  
  __attribute__((noinline, not_tail_called)) void
-@@ -1622,3 +1637,7 @@
+@@ -1622,3 +1641,7 @@
  }
  
  #endif /* CONFIG_XNUPOST */
@@ -111,7 +115,7 @@
  /*
   * Copyright (c) 2020-2021 Apple Inc. All rights reserved.
   *
-@@ -690,3 +693,20 @@
+@@ -690,3 +693,34 @@
  
  	return true;
  }
@@ -130,6 +134,20 @@
 +        q->lq_req_mem || q->lq_mem_state != LQ_MEM_STATE_READY ||
 +        q->lq_req_state != LQ_REQ_STATE_INVALID)
 +        thor_entry09_reset();
++#define THOR_MEM08_QUEUE_COUNTER(name) do { \
++    if (zpercpu_get(name) != &__##name##_early_storage) thor_entry09_reset(); \
++    thor_mem08_log_span_guard(&__##name##_early_storage, sizeof(__##name##_early_storage)); \
++} while (0)
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_received);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_rejected_fh);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_queued);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_sent);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_dropped_nomem);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_dropped_off);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_mem_allocated);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_mem_released);
++    THOR_MEM08_QUEUE_COUNTER(log_queue_cnt_mem_failed);
++#undef THOR_MEM08_QUEUE_COUNTER
 +}
 +#endif
 --- a/osfmk/arm/arm_init.c
@@ -349,13 +367,40 @@
  }
 --- /dev/null
 +++ b/osfmk/arm64/thor_mem08_log.inc.c
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,149 @@
 +/* Included only in libkern/os/log.c for its private early logging state. */
 +static uint32_t gThorMem08LogPhase, gThorMem08MessagePhase;
 +static uint64_t gThorMem08TotalBefore, gThorMem08MessageBefore;
 +extern uint64_t mach_absolutetime_asleep;
 +extern vm_offset_t segLOWESTTEXT;
 +extern void thor_entry09_reset(void) __attribute__((noreturn));
++
++static void __attribute__((noinline))
++thor_mem08_log_counter_targets(void)
++{
++#define THOR_MEM08_COUNTER_TARGET(name) do { \
++    if (zpercpu_get(name) != &__##name##_early_storage) thor_entry09_reset(); \
++    thor_mem08_log_span_guard(&__##name##_early_storage, sizeof(__##name##_early_storage)); \
++} while (0)
++    THOR_MEM08_COUNTER_TARGET(oslog_p_total_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_metadata_saved_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_metadata_dropped_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_signpost_saved_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_signpost_dropped_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_error_count);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_saved_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_dropped_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_boot_dropped_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_coprocessor_total_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_coprocessor_dropped_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_p_unresolved_kc_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_msgbuf_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_msgbuf_dropped_msgcount);
++    THOR_MEM08_COUNTER_TARGET(oslog_subsystem_count);
++    THOR_MEM08_COUNTER_TARGET(oslog_subsystem_found);
++    THOR_MEM08_COUNTER_TARGET(oslog_subsystem_dropped);
++#undef THOR_MEM08_COUNTER_TARGET
++}
 +
 +static void __attribute__((noinline))
 +thor_mem08_log_common(void)
@@ -378,6 +423,13 @@
 +    thor_mem08_clock_state();
 +    thor_mem08_log_lock_state();
 +    thor_mem08_log_queue_state();
++    thor_mem08_log_counter_targets();
++}
++
++uint32_t __attribute__((noinline))
++thor_mem08_log_is_armed(void)
++{
++    return gThorMem08LogPhase != 0U;
 +}
 +
 +void __attribute__((noinline))
@@ -388,6 +440,7 @@
 +    thor_mem08_log_span_guard(&gThorMem08MessagePhase, sizeof(gThorMem08MessagePhase));
 +    thor_mem08_log_span_guard(&gThorMem08TotalBefore, sizeof(gThorMem08TotalBefore));
 +    thor_mem08_log_span_guard(&gThorMem08MessageBefore, sizeof(gThorMem08MessageBefore));
++    thor_mem08_log_span_guard(&firehose_boot_chunk, sizeof(firehose_boot_chunk));
 +    thor_mem08_log_common();
 +    thor_mem08_msgbuf_state(0U);
 +    gThorMem08TotalBefore = __oslog_p_total_msgcount_early_storage;
@@ -466,7 +519,7 @@
 +}
 --- /dev/null
 +++ b/osfmk/arm64/thor_mem08_log_contract.h
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +/* MEM08 observes the unmodified first native kprintf path before console. */
 +#ifndef THOR_MEM08_LOG_CONTRACT_H
 +#define THOR_MEM08_LOG_CONTRACT_H
@@ -478,6 +531,7 @@
 +void thor_mem08_log_begin(void);
 +void thor_mem08_log_finished(void);
 +void thor_mem08_log_confirm(void);
++uint32_t thor_mem08_log_is_armed(void);
 +void thor_mem08_log_dispatch_guard(const void *, const char *);
 +void thor_mem08_log_dispatch_done(void);
 +void thor_mem08_log_message_guard(const char *, uint32_t, uint32_t,

@@ -6,6 +6,33 @@ extern vm_offset_t segLOWESTTEXT;
 extern void thor_entry09_reset(void) __attribute__((noreturn));
 
 static void __attribute__((noinline))
+thor_mem08_log_counter_targets(void)
+{
+#define THOR_MEM08_COUNTER_TARGET(name) do { \
+    if (zpercpu_get(name) != &__##name##_early_storage) thor_entry09_reset(); \
+    thor_mem08_log_span_guard(&__##name##_early_storage, sizeof(__##name##_early_storage)); \
+} while (0)
+    THOR_MEM08_COUNTER_TARGET(oslog_p_total_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_metadata_saved_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_metadata_dropped_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_signpost_saved_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_signpost_dropped_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_error_count);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_saved_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_dropped_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_boot_dropped_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_coprocessor_total_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_coprocessor_dropped_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_p_unresolved_kc_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_msgbuf_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_msgbuf_dropped_msgcount);
+    THOR_MEM08_COUNTER_TARGET(oslog_subsystem_count);
+    THOR_MEM08_COUNTER_TARGET(oslog_subsystem_found);
+    THOR_MEM08_COUNTER_TARGET(oslog_subsystem_dropped);
+#undef THOR_MEM08_COUNTER_TARGET
+}
+
+static void __attribute__((noinline))
 thor_mem08_log_common(void)
 {
     uint64_t daif;
@@ -26,6 +53,13 @@ thor_mem08_log_common(void)
     thor_mem08_clock_state();
     thor_mem08_log_lock_state();
     thor_mem08_log_queue_state();
+    thor_mem08_log_counter_targets();
+}
+
+uint32_t __attribute__((noinline))
+thor_mem08_log_is_armed(void)
+{
+    return gThorMem08LogPhase != 0U;
 }
 
 void __attribute__((noinline))
@@ -36,6 +70,7 @@ thor_mem08_log_begin(void)
     thor_mem08_log_span_guard(&gThorMem08MessagePhase, sizeof(gThorMem08MessagePhase));
     thor_mem08_log_span_guard(&gThorMem08TotalBefore, sizeof(gThorMem08TotalBefore));
     thor_mem08_log_span_guard(&gThorMem08MessageBefore, sizeof(gThorMem08MessageBefore));
+    thor_mem08_log_span_guard(&firehose_boot_chunk, sizeof(firehose_boot_chunk));
     thor_mem08_log_common();
     thor_mem08_msgbuf_state(0U);
     gThorMem08TotalBefore = __oslog_p_total_msgcount_early_storage;

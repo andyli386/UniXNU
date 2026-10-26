@@ -13,7 +13,14 @@
  
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -8663,6 +8663,10 @@
+@@ -8657,12 +8657,16 @@
+ 	assert(ptep != PT_ENTRY_NULL);
+ 	assert(*ptep == ARM_PTE_EMPTY);
+ 
+-	pte = pa_to_pte(ml_static_vtop((vm_offset_t)&lowGlo)) | AP_RONA | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AF | ARM_PTE_TYPE;
++	pte = pa_to_pte(ml_static_vtop((vm_offset_t)&lowGlo)) | ARM_PTE_AP(AP_RONA) | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AF | ARM_PTE_TYPE;
+ #if __ARM_KERNEL_PROTECT__
+ 	pte |= ARM_PTE_NG;
  #endif /* __ARM_KERNEL_PROTECT__ */
  	pte |= ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITEBACK);
  	pte |= ARM_PTE_SH(SH_OUTER_MEMORY);
@@ -203,7 +210,7 @@
 +thor_mem06_expected_global(void)
 +{
 +    uint64_t value = (kvtophys((vm_offset_t)&lowGlo) & ~0xfffULL) |
-+        AP_RONA | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AF | ARM_PTE_TYPE |
++        ARM_PTE_AP(AP_RONA) | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AF | ARM_PTE_TYPE |
 +        ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITEBACK) | ARM_PTE_SH(SH_OUTER_MEMORY);
 +#if __ARM_KERNEL_PROTECT__
 +    value |= ARM_PTE_NG;

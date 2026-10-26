@@ -8,7 +8,7 @@ static uint64_t
 thor_mem06_expected_global(void)
 {
     uint64_t value = (kvtophys((vm_offset_t)&lowGlo) & ~0xfffULL) |
-        AP_RONA | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AF | ARM_PTE_TYPE |
+        ARM_PTE_AP(AP_RONA) | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AF | ARM_PTE_TYPE |
         ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITEBACK) | ARM_PTE_SH(SH_OUTER_MEMORY);
 #if __ARM_KERNEL_PROTECT__
     value |= ARM_PTE_NG;

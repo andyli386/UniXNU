@@ -32,6 +32,8 @@ update(paths[2],'    thor_vm_grid_stage(15U, THOR_MEM04_COLOR_0F);',
     '    thor_mem06_globals_begin(args);\n    pmap_map_globals();\n    thor_mem06_globals_finish(args);\n    thor_vm_grid_stage(15U, THOR_MEM04_COLOR_0F);')
 update(paths[3],'thor_mem05_vm_returned','thor_mem06_vm_returned',2)
 pm=paths[4]
+update(pm,'pte = pa_to_pte(ml_static_vtop((vm_offset_t)&lowGlo)) | AP_RONA | ARM_PTE_NX',
+    'pte = pa_to_pte(ml_static_vtop((vm_offset_t)&lowGlo)) | ARM_PTE_AP(AP_RONA) | ARM_PTE_NX')
 needle='\tpte |= ARM_PTE_SH(SH_OUTER_MEMORY);\n\t*ptep = pte;'
 update(pm,needle,'\tpte |= ARM_PTE_SH(SH_OUTER_MEMORY);\n#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C\n\textern void thor_mem06_global_write_guard(uint64_t,uint64_t);\n\tthor_mem06_global_write_guard((uint64_t)(uintptr_t)ptep,(uint64_t)pte);\n#endif\n\t*ptep = pte;')
 append='''

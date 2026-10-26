@@ -7,16 +7,32 @@ extern uint32_t thor_mem05_ptd_remaining(void);
 extern void thor_mem05_pmap_page_check(uint64_t ptp, uint64_t va);
 
 static void __attribute__((noinline))
+thor_mem05_original_write(uint64_t va, uint64_t bytes)
+{
+    uint64_t first, last, address;
+    thor_mem04_protected_before(va, bytes, gThorMem04PmapStart);
+    address = va + bytes - 1ULL;
+    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1"
+        : "=r"(first) : "r"(va) : "memory");
+    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1"
+        : "=r"(last) : "r"(address) : "memory");
+    if ((va >> 48) != 0xffffULL || (first & 1ULL) || (last & 1ULL) ||
+        (first & 0x000ffffffffff000ULL) != (kvtophys(va) & ~0xfffULL) ||
+        (last & 0x000ffffffffff000ULL) != (kvtophys(address) & ~0xfffULL))
+        thor_entry09_reset();
+}
+
+static void __attribute__((noinline))
 thor_mem05_preemption_probe(void)
 {
-    uint64_t par, daif;
+    uint64_t daif;
     thread_t thread = current_thread();
     if (thread == THREAD_NULL) thor_entry09_reset();
     uint64_t address = (uint64_t)(uintptr_t)&thread->machine.preemption_count;
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
-    __asm__ volatile("at s1e1w, %0\nisb\nmrs %1, par_el1" : "+r"(address), "=r"(par) :: "memory");
+    thor_mem05_original_write(address, sizeof(thread->machine.preemption_count));
     if (thread == THREAD_NULL || (address >> 48) != 0xffffULL ||
-        (par & 1ULL) || (daif & 0x3c0ULL) != 0x3c0ULL ||
+        (daif & 0x3c0ULL) != 0x3c0ULL ||
         thread->machine.preemption_count != 0U) thor_entry09_reset();
 }
 
@@ -57,6 +73,7 @@ thor_mem05_vm_enter(boot_args *args, uint64_t next)
             avail_start, 0U) || thor_mem05_ptd_remaining() != THOR_MEM05_INITIAL_PTDS)
         thor_entry09_reset();
     thor_mem05_preemption_probe();
+    thor_mem05_original_write((uint64_t)(uintptr_t)&lowGlo, sizeof(lowGlo));
     gThorMem05First = avail_start;
     for (uint32_t i = 0; i < gThorMem05Plan.total_pages; i++) {
         thor_mem04_ram_rw(gThorMem05First + i * ARM_PGBYTES);
@@ -112,6 +129,7 @@ thor_mem05_ptd_guard(uint32_t remaining, uint64_t head)
 {
     uint64_t first = phystokv(gThorMem04PmapStart + 40ULL * ARM_PGBYTES);
     if (gThorMem05Active != 1U ||
+        gThorMem05Registered >= gThorMem05Plan.total_pages ||
         gThorMem05Allocated != gThorMem05Registered + 1U ||
         remaining != THOR_MEM05_INITIAL_PTDS - gThorMem05Registered ||
         remaining == 0U || head < first || head >= first + 2ULL * ARM_PGBYTES ||
@@ -122,16 +140,38 @@ thor_mem05_ptd_guard(uint32_t remaining, uint64_t head)
 void __attribute__((noinline, noreturn))
 thor_mem05_vm_returned(boot_args *args)
 {
-    uint64_t freq, start, last, now, stall = 0;
+    uint64_t freq, start, last, now, stall = 0, ttbr0, ttbr1, vbar, sp;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
+    __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
+    __asm__ volatile("mrs %0, vbar_el1" : "=r"(vbar));
+    __asm__ volatile("mov %0, sp" : "=r"(sp));
     if (args != thor_entry09_vm_args || gThorMem05Active != 1U ||
         gThorGridMask != 0x7fffU || !kva_active ||
         gThorMem05Allocated != gThorMem05Plan.total_pages ||
         gThorMem05Registered != gThorMem05Allocated ||
         avail_start != gThorMem05First + gThorMem05Allocated * ARM_PGBYTES ||
         first_avail != avail_start ||
+        (ttbr0 & TTBR_BADDR_MASK) != (invalid_ttep & TTBR_BADDR_MASK) ||
+        (ttbr1 & TTBR_BADDR_MASK) != (cpu_ttep & TTBR_BADDR_MASK) ||
+        vbar != (uint64_t)(uintptr_t)&LowExceptionVectorBase ||
+        (sp >> 48) != 0xffffULL || !thor_vm_s1e1r_ok(sp) ||
+        thor_vm_s1e1r_ok(gPhysBase) || thor_vm_s1e1r_ok(THOR_GRID_FB_START) ||
+        lowGlo.lgStaticAddr != args->topOfKernelData ||
+        lowGlo.lgStaticSize != avail_start - args->topOfKernelData ||
+        lowGlo.lgVmFirstPhys != gPhysBase || lowGlo.lgVmLastPhys != avail_end ||
+        lowGlo.lgPhysMapBase != physmap_base || lowGlo.lgPhysMapEnd != physmap_end ||
         thor_mem05_ptd_remaining() != THOR_MEM05_INITIAL_PTDS - gThorMem05Allocated)
         thor_entry09_reset();
     thor_mem05_preemption_probe();
+    const uint64_t leaf = ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_SH(SH_INNER_MEMORY) |
+        ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITETHRU) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_PNX | ARM_PTE_NX;
+    for (uint32_t i = 0; i < 512U; i++) {
+        uint64_t expected = 0;
+        if (i < THOR_GRID_FB_PAGES) expected = (THOR_GRID_FB_START + i * ARM_PGBYTES) | leaf;
+        else if (i >= THOR_HW07_L3_START && i < THOR_HW07_L3_START + THOR_HW07_FB_PAGES)
+            expected = (THOR_HW07_FB_START + (i - THOR_HW07_L3_START) * ARM_PGBYTES) | leaf;
+        if (gThorHw07L3[i] != expected || invalid_tte[i] != 0ULL) thor_entry09_reset();
+    }
     for (uint32_t i = 0; i < gThorMem05Allocated; i++) {
         uint64_t va = thor_mem05_expected_va(i);
         uint64_t pa = gThorMem05First + i * ARM_PGBYTES;

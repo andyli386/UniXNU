@@ -3,7 +3,7 @@
 #define THOR_MEM05_VM_CONTRACT_H
 #define THOR_MEM05_PAGE 4096ULL
 #define THOR_MEM05_TWIG (2ULL << 20)
-#define THOR_MEM05_MAX_TABLES 34U
+#define THOR_MEM05_MAX_TABLES 20U
 #define THOR_MEM05_INITIAL_PTDS 102U
 struct thor_mem05_plan {
     uint64_t heap_start, heap_end, window_start, window_end;
@@ -32,7 +32,7 @@ thor_mem05_make_plan(uint64_t start, uint64_t memory_bytes,
     p->heap_pages = (uint32_t)((end - start) / THOR_MEM05_TWIG);
     p->window_pages = (uint32_t)((maximum - window + THOR_MEM05_TWIG - 1ULL) / THOR_MEM05_TWIG);
     p->total_pages = p->heap_pages + p->window_pages;
-    return p->heap_pages > 0U && p->heap_pages <= 32U &&
+    return p->heap_pages > 0U && p->heap_pages <= 18U &&
         p->window_pages == 2U && p->total_pages <= THOR_MEM05_MAX_TABLES;
 }
 static int

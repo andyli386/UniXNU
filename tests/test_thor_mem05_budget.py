@@ -27,11 +27,37 @@ class BudgetTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='thor-mem05-budget-')
         d = pathlib.Path(cls.temp.name)
-        source = '#include <stdint.h>\n' + HEADER.read_text() + '''
+        native=HEADER.with_name('thor_mem05_vm.inc.c').read_text()
+        begin=native.index('thor_mem05_ptd_guard(')
+        opening=native.index('{',begin)
+        depth=1;closing=opening+1
+        while depth:
+            if native[closing]=='{':depth+=1
+            if native[closing]=='}':depth-=1
+            closing+=1
+        actual_guard='void '+native[begin:closing]
+        source = '#include <stdint.h>\n#include <setjmp.h>\n' + HEADER.read_text() + '''
 int plan(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,struct thor_mem05_plan *p)
 { return thor_mem05_make_plan(a,b,c,d,e,p); }
 int allocation(const struct thor_mem05_plan *p,uint64_t a,uint64_t b,uint64_t c,uint32_t d)
 { return thor_mem05_allocation_allowed(p,a,b,c,d); }
+static struct thor_mem05_plan gThorMem05Plan;
+static uint32_t gThorMem05Active,gThorMem05Allocated,gThorMem05Registered;
+static uint64_t gThorMem04PmapStart=0xf9000000ULL;
+#define ARM_PGBYTES 4096ULL
+static uint64_t phystokv(uint64_t pa) { return pa; }
+static jmp_buf reset_target;
+static void thor_entry09_reset(void) __attribute__((noreturn));
+static void thor_entry09_reset(void) { longjmp(reset_target,1); }
+''' + actual_guard + '''
+int ptd_guard(uint32_t active,uint32_t allocated,uint32_t registered,uint32_t total,
+              uint32_t remaining,uint64_t head)
+{
+    gThorMem05Active=active;gThorMem05Allocated=allocated;
+    gThorMem05Registered=registered;gThorMem05Plan.total_pages=total;
+    if(setjmp(reset_target)) return 0;
+    thor_mem05_ptd_guard(remaining,head);return 1;
+}
 '''
         (d/'harness.c').write_text(source)
         compiler = shutil.which('cc')
@@ -45,6 +71,8 @@ int allocation(const struct thor_mem05_plan *p,uint64_t a,uint64_t b,uint64_t c,
         cls.lib.plan.restype = ctypes.c_int
         cls.lib.allocation.argtypes = [ctypes.POINTER(Plan)]+[ctypes.c_uint64]*3+[ctypes.c_uint32]
         cls.lib.allocation.restype = ctypes.c_int
+        cls.lib.ptd_guard.argtypes=[ctypes.c_uint32]*5+[ctypes.c_uint64]
+        cls.lib.ptd_guard.restype=ctypes.c_int
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()
@@ -71,7 +99,7 @@ int allocation(const struct thor_mem05_plan *p,uint64_t a,uint64_t b,uint64_t c,
             self.assertEqual(p.heap_pages,len(heap))
             self.assertEqual(p.window_pages,len(window))
             self.assertEqual(p.total_pages,len(heap)+len(window))
-            self.assertLessEqual(p.total_pages,34)
+            self.assertLessEqual(p.total_pages,20)
     def test_memory_ownership_size_cannot_expand(self):
         for size in [0,(64<<20)-1,(64<<20)+1,128<<20,256<<20,(1<<64)-1]:
             self.assertEqual(self.make(memory=size)[0],0)
@@ -102,5 +130,22 @@ int allocation(const struct thor_mem05_plan *p,uint64_t a,uint64_t b,uint64_t c,
     def test_unaligned_first_page_rejected(self):
         _,p=self.make()
         self.assertEqual(self.lib.allocation(ctypes.byref(p),0xf9600001,0xfa000000,0xf9600001,0),0)
+    def test_exact_production_PTD_guard_accepts_all_valid_pool_slots(self):
+        first=0xf9000000+40*4096
+        for registered in range(20):
+            for page in range(2):
+                for index in range(51):
+                    self.assertEqual(self.lib.ptd_guard(1,registered+1,registered,20,
+                        102-registered,first+page*4096+index*64),1)
+    def test_production_PTD_guard_rejects_growth_and_wrong_phase(self):
+        head=0xf9000000+41*4096
+        for state in [(0,1,0,20,102),(2,1,0,20,102),(1,0,0,20,102),
+            (1,2,0,20,102),(1,1,0,20,0),(1,1,0,20,101),
+            (1,21,20,20,82),(1,1,0,0,102)]:
+            self.assertEqual(self.lib.ptd_guard(*state,head),0)
+    def test_production_PTD_guard_rejects_metadata_alias_misalignment_and_overrun(self):
+        first=0xf9000000+40*4096
+        for head in [0,first-64,first+1,first+51*64,first+4096+51*64,first+8192]:
+            self.assertEqual(self.lib.ptd_guard(1,1,0,20,102,head),0)
 
 if __name__=='__main__': unittest.main()

@@ -35,7 +35,11 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = mem07 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = mem08 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzzzzzzz-thor-vm-mem08-native-log-and-shift.patch"
+    grep -q "thor_mem08_kprintf_done(args)" .cache/xnu-work/osfmk/arm/arm_init.c
+    grep -q "thor_mem08_serial_configured(args, serialmode, serial_exists)" .cache/xnu-work/osfmk/arm/arm_init.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = mem07 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzzzzzz-thor-vm-mem07-natural-kprintf.patch"
     grep -q "thor_mem07_after_vm(args)" .cache/xnu-work/osfmk/arm/arm_init.c
     grep -q "thor_mem07_kprintf_returned(args)" .cache/xnu-work/osfmk/arm/arm_init.c
@@ -624,10 +628,18 @@ EXTRA_MAKE_ARGS+=("pmap.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 EXTRA_MAKE_ARGS+=("pmap_data.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 EXTRA_MAKE_ARGS+=("lock_group.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
 EXTRA_MAKE_ARGS+=("timer_call.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
-if [ "${THOR_VM_STAGE:-hw06}" = mem07 ]; then
+if [ "${THOR_VM_STAGE:-hw06}" = mem07 ] || [ "${THOR_VM_STAGE:-hw06}" = mem08 ]; then
   EXTRA_MAKE_ARGS+=("startup.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
   EXTRA_MAKE_ARGS+=("pe_serial.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
   EXTRA_MAKE_ARGS+=("pe_kprintf.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C")
+fi
+if [ "${THOR_VM_STAGE:-hw06}" = mem08 ]; then
+  for THOR_LOG_OBJECT in log log_queue printf subr_log; do
+    EXTRA_MAKE_ARGS+=("${THOR_LOG_OBJECT}.o_CFLAGS_ADD=-DXNU_THOR_EARLY_C=$THOR_EARLY_C -I$ROOT/.cache/xnu-work/osfmk -fstack-usage")
+  done
+  for THOR_LOG_OBJECT in log_encode rtclock clock subr_prf lock_ticket; do
+    EXTRA_MAKE_ARGS+=("${THOR_LOG_OBJECT}.o_CFLAGS_ADD=-fstack-usage")
+  done
 fi
 THOR_EARLY_C_STAMP=$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/.thor-entry09-mode
 if [ "$(cat "$THOR_EARLY_C_STAMP" 2>/dev/null || echo 0)" != "$THOR_EARLY_C" ]; then

@@ -35,7 +35,7 @@
  /* ENTRY09 diagnostic only: observe original VM preparation, never install it.
   * After arm_vm_physmap_init, phystokv already selects the future aperture.
   * Every table access below deliberately uses the still-active old alias.
-@@ -402,6 +403,66 @@
+@@ -402,6 +403,69 @@
   * original table, so the low-address framebuffer marker remains accessible.
   * Never call thor_entry09_vm_table() or the pre-switch alias walker here:
   * some physical table pages move to the new physmap virtual aperture. */
@@ -74,7 +74,10 @@
 +thor_mem03_reject(uint32_t stage,uint32_t page,uint64_t pa,uint64_t par)
 +{
 +    volatile uint32_t *const fb=(volatile uint32_t *)(uintptr_t)0xb805a000ULL;
-+    uint64_t ctr,step;
++    uint64_t ctr,step,ttbr0;
++    __asm__ volatile("mrs %0, ttbr0_el1":"=r"(ttbr0));
++    /* A failed root guard cannot authorize low framebuffer stores. */
++    if (kva_active || ttbr0 != gThorEntry10OldTTBR0) thor_entry09_reset();
 +    __asm__ volatile("mrs %0, ctr_el0":"=r"(ctr));
 +    if (((ctr>>16)&15ULL)>10ULL) thor_entry09_reset();
 +    step=4ULL<<((ctr>>16)&15ULL);
@@ -102,7 +105,7 @@
  static void __attribute__((noinline))
  thor_entry10_post_ttbr1(boot_args *args)
  {
-@@ -425,12 +486,12 @@
+@@ -425,12 +489,12 @@
          args != thor_entry09_vm_args ||
          args->physBase != gPhysBase ||
          args->virtBase != gVirtBase) {
@@ -117,7 +120,7 @@
      }
      /* Do not paint WHITE here: next function must also prove high-VA
       * translation before TTBR0 can eventually be retired. The post-TTBR1
-@@ -485,7 +546,7 @@
+@@ -485,7 +549,7 @@
          new_vbar < segTEXTEXECB ||
          new_vbar - segTEXTEXECB > segSizeTEXTEXEC - 2048U ||
          (new_vbar & 0x7ffULL) != 0) {
@@ -126,7 +129,7 @@
      }
  
      /* AT S1E1R + PAR_EL1 tests the real active EL1 regime without touching
-@@ -495,7 +556,7 @@
+@@ -495,7 +559,7 @@
      if (!thor_vm_s1e1r_ok((uint64_t)(uintptr_t)&thor_vm_pre_ttbr0_retire_probe) ||
          !thor_vm_s1e1r_ok(sp) ||
          !thor_vm_s1e1r_ok(new_vbar)) {
@@ -135,7 +138,7 @@
      }
  
      /* Change only the exception vector address to its mapped kernel VA.
-@@ -509,7 +570,7 @@
+@@ -509,7 +573,7 @@
          : : "r"(new_vbar) : "memory");
      __asm__ volatile("mrs %0, vbar_el1" : "=r"(readback));
      if (readback != new_vbar) {
@@ -144,7 +147,7 @@
      }
      /* This function now returns. WHITE is reserved for the later
       * invalid-TTBR0-root and live physmap-mapping readiness check. */
-@@ -546,7 +607,7 @@
+@@ -546,7 +610,7 @@
          vbar != (uint64_t)(uintptr_t)&LowExceptionVectorBase ||
          (vbar >> 48) != 0xffffULL ||
          (sp >> 48) != 0xffffULL) {
@@ -153,7 +156,7 @@
      }
  
      invalid_va = phystokv(invalid_ttep);
-@@ -559,7 +620,7 @@
+@@ -559,7 +623,7 @@
          !thor_vm_s1e1r_ok(root_va) ||
          !thor_vm_s1e1r_ok(sp) ||
          !thor_vm_s1e1r_ok(vbar)) {
@@ -162,7 +165,7 @@
      }
  
      /* A zeroed first-level root must not translate ANY old low address.
-@@ -569,7 +630,7 @@
+@@ -569,7 +633,7 @@
          (volatile const uint64_t *)(uintptr_t)invalid_va;
      for (uint32_t i = 0; i < ARM_PGBYTES / sizeof(uint64_t); ++i) {
          if (invalid_root[i] != 0) {
@@ -171,7 +174,7 @@
          }
      }
  
-@@ -593,9 +654,9 @@
+@@ -593,9 +657,9 @@
   *
   * Tile is 328x42 px, 24px horizontal and 12px vertical gutters.
   * 16 independently remembered tiles never overlap or overwrite another. */
@@ -184,7 +187,7 @@
  #define THOR_GRID_L3_START 0U
  #define THOR_GRID_ALIAS (LOW_GLOBAL_BASE_ADDRESS + (0ULL << 12))
  #define THOR_GRID_TOTAL_PIXELS (224U * 1440U)
-@@ -764,49 +825,49 @@
+@@ -764,49 +828,49 @@
          THOR_HW07_FB_END > 0xb80b4000ULL ||
          THOR_HW07_L3_START + THOR_HW07_FB_PAGES > 512 ||
          (THOR_HW07_ALIAS_PIXEL >> 48) != 0xffffULL) {
@@ -246,7 +249,7 @@
  
      for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
          l3[THOR_HW07_L3_START + i] =
-@@ -819,15 +880,11 @@
+@@ -819,15 +883,11 @@
      __asm__ volatile("dsb ishst" ::: "memory");
      flush_mmu_tlb();
      for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)

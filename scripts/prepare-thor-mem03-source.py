@@ -73,7 +73,10 @@ static void __attribute__((noinline,noreturn))
 thor_mem03_reject(uint32_t stage,uint32_t page,uint64_t pa,uint64_t par)
 {
     volatile uint32_t *const fb=(volatile uint32_t *)(uintptr_t)0xb805a000ULL;
-    uint64_t ctr,step;
+    uint64_t ctr,step,ttbr0;
+    __asm__ volatile("mrs %0, ttbr0_el1":"=r"(ttbr0));
+    /* A failed root guard cannot authorize low framebuffer stores. */
+    if (kva_active || ttbr0 != gThorEntry10OldTTBR0) thor_entry09_reset();
     __asm__ volatile("mrs %0, ctr_el0":"=r"(ctr));
     if (((ctr>>16)&15ULL)>10ULL) thor_entry09_reset();
     step=4ULL<<((ctr>>16)&15ULL);

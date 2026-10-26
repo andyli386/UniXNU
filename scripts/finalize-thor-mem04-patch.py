@@ -3,7 +3,7 @@
 from pathlib import Path
 import difflib
 R=Path(__file__).resolve().parents[1];S=R/'.cache/xnu-work';B=R/'.cache/mem04-baseline'
-paths=['osfmk/arm64/thor_entry09_vm.inc.c','osfmk/arm64/arm_vm_init.c','osfmk/arm/pmap/pmap.c','osfmk/arm/pmap/pmap_data.c','osfmk/arm64/thor_mem04_grid_contract.h','osfmk/arm64/thor_mem04_pmap_contract.h']
+paths=['osfmk/arm64/thor_entry09_vm.inc.c','osfmk/arm64/arm_vm_init.c','osfmk/arm/pmap/pmap.c','osfmk/arm/pmap/pmap_data.c','osfmk/arm64/thor_mem04_grid_contract.h','osfmk/arm64/thor_mem04_pmap_contract.h','osfmk/kern/lock_group.c']
 out=''
 for name in paths:
  before=(B/name).read_text() if (B/name).exists() else ''

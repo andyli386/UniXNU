@@ -154,7 +154,7 @@
      __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
      __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
      __asm__ volatile("mrs %0, vbar_el1" : "=r"(vbar));
-@@ -1086,22 +1123,157 @@
+@@ -1086,22 +1123,161 @@
              THOR_GRID_ALIAS + THOR_GRID_TOTAL_PIXELS * 4ULL - 1,
              THOR_GRID_FB_START + THOR_GRID_TOTAL_PIXELS * 4ULL - 1))
          thor_entry09_reset();
@@ -183,6 +183,8 @@
 +static volatile uint64_t gThorMem04PmapStart;
 +static volatile uint64_t gThorMem04PmapEnd;
 +static volatile uint32_t gThorMem04PmapWrites;
++static volatile uint32_t gThorMem04LockGroups;
++extern uint32_t thor_mem04_lock_group_budget(uint32_t reserve);
 +extern void thor_mem04_pmap_native_check(uint64_t first,uint64_t next);
 +extern void thor_mem04_pmap_write_guard(uint64_t first,uint64_t end,uint32_t phase);
 +
@@ -276,6 +278,7 @@
 +    thor_mem04_protected_before(sp,8ULL,first);
 +    for(uint32_t i=0;i<THOR_MEM04_PMAP_TOTAL_PAGES;i++)thor_mem04_ram_rw(first+i*ARM_PGBYTES);
 +    thor_mem04_ram_rw(first+THOR_MEM04_PMAP_TOTAL_PAGES*ARM_PGBYTES-1ULL);
++    gThorMem04LockGroups=thor_mem04_lock_group_budget(1U);
 +    gThorMem04PmapStart=first;
 +    gThorMem04PmapEnd=first+THOR_MEM04_PMAP_TOTAL_PAGES*ARM_PGBYTES;
 +    thor_vm_grid_stage(11U,THOR_MEM04_COLOR_0B); /* native PMAP call is NEXT */
@@ -303,6 +306,7 @@
 +        thor_vm_s1e1r_ok(gPhysBase) || thor_vm_s1e1r_ok(THOR_GRID_FB_START) ||
 +        !thor_vm_s1e1r_ok(sp) || !thor_vm_s1e1r_ok(vbar) ||
 +        !thor_vm_s1e1r_ok((uint64_t)(uintptr_t)&thor_mem04_pmap_finish))thor_entry09_reset();
++    if(thor_mem04_lock_group_budget(0U)!=gThorMem04LockGroups+1U)thor_entry09_reset();
 +    thor_mem04_pmap_native_check(gThorMem04PmapStart,next);
 +    for(uint32_t i=0;i<512U;i++) {
 +        uint64_t expected=0;
@@ -539,4 +543,43 @@
 +#define THOR_MEM04_PMAP_TOTAL_PAGES 43U
 +#define THOR_MEM04_PMAP_ASIDS 2048U
 +#define THOR_MEM04_PMAP_RAM_BYTES (64ULL << 20)
++#endif
+--- a/osfmk/kern/lock_group.c
++++ b/osfmk/kern/lock_group.c
+@@ -590,3 +590,36 @@
+ }
+ 
+ #endif /* CONFIG_DTRACE */
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++/* MEM04 read-only admission check: the next native pmap group must fit the
++ * already initialized static compact-ID slab. Never allocate/lock here. */
++extern uint32_t thor_mem04_lock_group_budget(uint32_t reserve);
++uint32_t __attribute__((noinline))
++thor_mem04_lock_group_budget(uint32_t reserve)
++{
++	extern void thor_entry09_reset(void) __attribute__((noreturn));
++	_Static_assert(COMPACT_ID_COUNT_BASE==1024, "MEM04 static lock-group slab");
++	_Static_assert(LCK_GRP_ATTR_ID_MASK>=1023, "MEM04 compact group ID range");
++	if(startup_phase!=STARTUP_SUB_LOCKS || reserve>1U ||
++	    lck_grp_table.cidt_array[0]!=lck_grp_table_array0 ||
++	    lck_grp_table.cidt_bitmap[0]!=lck_grp_table_bits0 ||
++	    lck_grp_table.cidt_allocator!=NULL || lck_grp_table.cidt_waiters ||
++	    lck_grp_table.cidt_count>1024U)thor_entry09_reset();
++	if(reserve) {
++		if(lck_grp_table.cidt_first_free>=1024U || lck_grp_table.cidt_count>=1024U)
++			thor_entry09_reset();
++		bool found=false;
++		for(unsigned i=0;i<BITMAP_LEN(1024);i++) {
++			uint64_t bits=lck_grp_table_bits0[i];
++			if(bits) {
++				unsigned bit=(unsigned)__builtin_ctzll(bits);
++				if(lck_grp_table_array0[i*64U+bit]!=NULL)thor_entry09_reset();
++				found=true;break;
++			}
++		}
++		if(!found)thor_entry09_reset();
++	}
++	return lck_grp_table.cidt_count;
++}
 +#endif

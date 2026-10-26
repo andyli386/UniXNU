@@ -194,7 +194,20 @@ def verify_high_alias_install(rows):
     machine.reg[base_reg] = table
     if base_reg in machine.saved:
         machine.saved[base_reg] = table
-    machine.run()
+    # This is an interior store block, not an ABI function. Check its full
+    # enclosing C function's real stack saves/restores for scratch x19-x30.
+    initial=dict(machine.saved);machine.saved={};machine.run()
+    changed=[reg for reg,value in initial.items() if machine.reg[reg]!=value]
+    saves={};restores=set()
+    for _,line in rows[:begin]:
+        m=re.match(r'stp\s+(x\d+),\s*(x\d+),\s*\[sp(?:,\s*#(-?0x[0-9a-f]+))?\](!?)',line)
+        if m:
+            offset=0 if m[4] else int(m[3] or '0',0)
+            for reg in (m[1],m[2]):saves[int(reg[1:])]=(tuple((m[1],m[2])),offset)
+    for _,line in rows[end:]:
+        m=re.match(r'ldp\s+(x\d+),\s*(x\d+),\s*\[sp(?:,\s*#(-?0x[0-9a-f]+))?\]',line)
+        if m:restores.add((tuple((m[1],m[2])),int(m[3] or '0',0)))
+    require(all(reg in saves and saves[reg] in restores for reg in changed),'enclosing native alias function fails to preserve store-block scratch registers')
     for index in range(512):
         desc = machine.mem[table + index * 8]
         if 16 <= index < 16+PAGES:
@@ -209,6 +222,7 @@ def verify_high_alias_install(rows):
     if len(machine.writes) != 335:
         raise GateError("high alias actual store count differs from 315+20")
     return {"actual_store_block": [hex(block[0][0]), hex(block[-1][0])],
+            "enclosing_function_stack_saved_scratch_registers": changed,
             "actual_PTE_stores": len(machine.writes),
             "grid_L3_indices": [16, 330], "legacy_L3_indices": [480, 499],
             "all_315_grid_PA_and_attributes_match": True,
@@ -314,15 +328,15 @@ def verify_source():
     oldpm=(base/'osfmk/arm/pmap/pmap.c').read_text();newpm=(SOURCE/'osfmk/arm/pmap/pmap.c').read_text()
     before=m4.function_body(oldpm,'pmap_map_globals');after=m4.function_body(newpm,'pmap_map_globals')
     addition='#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C\n\textern void thor_mem06_global_write_guard(uint64_t,uint64_t);\n\tthor_mem06_global_write_guard((uint64_t)(uintptr_t)ptep,(uint64_t)pte);\n#endif'
-    require(after.count(addition)==1 and p4.compact(after.replace(addition,''))==p4.compact(before),'native pmap_map_globals was modified beyond the pre-write guard')
-    return {'old_pmap_guards_exactly_preserved_except_proven_alias_reindex':True,'MEM06_allocation_and_native_return_guards_preserved':True,'tracked_C_matches_generated_C':True,'old_low_VA_ledger_retained':True,'empty_PTDS_pool_growth_rejected':True,'native_global_mapping_algorithm_preserved':True}
+    require(after.count(addition)==1 and p4.compact(after.replace(addition,''))==p4.compact(before.replace('| AP_RONA |','| ARM_PTE_AP(AP_RONA) |')),'native pmap_map_globals was modified beyond the pre-write guard')
+    return {'old_pmap_guards_exactly_preserved_except_proven_alias_reindex':True,'MEM06_allocation_and_native_return_guards_preserved':True,'tracked_C_matches_generated_C':True,'old_low_VA_ledger_retained':True,'empty_PTDS_pool_growth_rejected':True,'native_global_mapping_algorithm_preserved_except_RO_encoding_fix':True}
 
 def global_rows_for_CFG(rows):
     # The sole native indirect call is the runtime-pinned TLB callback. It may
     # return, therefore CFG analysis preserves its fall-through edge.
     count=sum(s.split()[0]=='blr' for _,s in rows)
-    require(count<=1,'unexpected additional native indirect callback')
-    return [(a,'nop' if s.split()[0]=='blr' else s) for a,s in rows]
+    require(count==0,'native TLB callback must be fully devirtualized')
+    return list(rows)
 
 def verify_globals_call(rows):
     names=['_thor_mem06_globals_begin','_pmap_map_globals','_thor_mem06_globals_finish','_thor_vm_grid_stage']
@@ -331,7 +345,18 @@ def verify_globals_call(rows):
     for first,last in zip(indices,indices[1:]):p4.dominates(rows,first,last)
     return {n:hex(rows[i][0]) for n,i in zip(names,indices)}
 
+def native_global_flags(rows):
+    begin=one(rows,'_ml_static_vtop');end=one(rows,'_thor_mem06_global_write_guard');values=[]
+    for i in range(begin+1,end):
+        match=re.fullmatch(r'orr\s+x\d+,\s*(x\d+),\s*(x\d+)',rows[i][1])
+        if match:
+            constants=m4.register_constants(rows,begin+1,i)
+            values.extend(constants[int(reg[1:])] for reg in match.groups() if int(reg[1:]) in constants)
+    require(values==[0x0060000000000683],'actual native global PTE lacks exact RO/NX/WB/outer attributes')
+    return values[0]
+
 def verify_global_store(rows):
+    flags=native_global_flags(rows)
     guard=one(rows,'_thor_mem06_global_write_guard');cfg=global_rows_for_CFG(rows)
     stores=[]
     for i,(a,s) in enumerate(rows):
@@ -339,7 +364,7 @@ def verify_global_store(rows):
             p4.dominates(cfg,guard,i);stores.append(hex(a))
     require(len(stores)==1,'native globals must have one guarded nonstack PTE store')
     require(any(s.startswith('dmb') for _,s in rows[guard:]),'native global PTE publication barrier missing')
-    return {'guard':hex(rows[guard][0]),'guarded_PTE_stores':stores,'single_prevalidated_TLB_callback':sum(s.split()[0]=='blr' for _,s in rows)==1}
+    return {'decoded_native_leaf_flags':hex(flags),'guard':hex(rows[guard][0]),'guarded_PTE_stores':stores,'native_TLB_callback_devirtualized_and_inlined':sum(s.split()[0]=='blr' for _,s in rows)==0 and any(s.startswith('tlbi') for _,s in rows)}
 
 def verify_globals(ins,macho,kernel):
     call=verify_globals_call(ins['_thor_mem06_vm_returned'])
@@ -350,7 +375,7 @@ def verify_globals(ins,macho,kernel):
     require(any('s1e1r' in s for _,s in after) and any('s1e1w' in s for _,s in after),'native RO/read/write AT proof missing')
     for _,s in ins['_thor_mem06_global_write_guard']:
         require(not re.search(r'#0xb80[0-9a-f]*\b|#0xb81[0-9a-f]*\b',s),'low framebuffer in global write guard')
-    for name in ['_flush_mmu_tlb_region_asid_async','_flush_mmu_tlb_entries_async']:
+    for name in ['_flush_mmu_tlb_region_asid_async']:
         require(name in ins,'native TLB callback path absent')
         targets=set(m4.m3.direct_calls(ins[name]))
         require(not any(re.search('alloc|free|Ipi|ipi|serial|platform',n) for n in targets),'unexpected allocator/peripheral call in native TLB path')
@@ -364,13 +389,20 @@ def verify_globals(ins,macho,kernel):
     try:verify_global_store(changed)
     except (GateError,m4.GateError):mutations['remove_native_global_write_guard']=True
     else:raise GateError('unguarded actual native PTE store accepted')
-    glyphs=ins['_thor_mem04_grid_text'];white_calls=[]
+    changed=[(a,s.replace('#0x683','#0x603')) for a,s in ins['_pmap_map_globals']]
+    require(changed!=ins['_pmap_map_globals'],'actual native readonly MOV immediate not located')
+    try:native_global_flags(changed)
+    except (GateError,m4.GateError):mutations['remove_native_RO_AP_bit']=True
+    else:raise GateError('readonly-bit removal mutation accepted')
+    glyphs=ins['_thor_mem04_grid_glyph'];white_calls=[]
     for i,(address,line) in enumerate(glyphs):
-        if p4.callee(line)=='_thor_mem04_grid_glyph':
-            require(p4.argument_immediate(glyphs,i,'w3')==0xffffff,'native glyph call does not carry actual white pixels')
+        match=re.match(r'str\s+w(\d+),',line)
+        if match:
+            values=m4.register_constants(glyphs,0,i);register=int(match[1])
+            require(values.get(register)==0xffffff,'actual native glyph pixel store is not white')
             white_calls.append(hex(address))
-    require(len(white_calls)>=4,'native label/ID/state glyph calls missing')
-    return {'native_call_and_postguards':call,'native_PTE_write':store,'guard_removal_mutations_rejected':mutations,'native_white_glyph_calls':white_calls,'diagnostic_alias_first_slot':16,'native_low_global_slot':2,'new_page_table_allocations':0,'normal_machine_init_reached':False,'hardware_execution_verified':False}
+    require(len(white_calls)==20,'native 5-column 2x2 glyph pixel stores missing')
+    return {'native_call_and_postguards':call,'native_PTE_write':store,'guard_removal_mutations_rejected':mutations,'native_white_glyph_stores':white_calls,'diagnostic_alias_first_slot':16,'native_low_global_slot':2,'new_page_table_allocations':0,'normal_machine_init_reached':False,'hardware_execution_verified':False}
 
 
 def audit(kernel):
@@ -387,7 +419,7 @@ def audit(kernel):
                 code.add(name)
     names=code|{'_arm_vm_init','_arm_init','_pmap_bootstrap','_pmap_data_bootstrap',
         '_pmap_cpu_data_init_internal','_ptd_alloc_unlinked','_thor_entry09_build_tables',
-        '_pmap_map_globals','_flush_mmu_tlb_region_asid_async','_flush_mmu_tlb_entries_async',
+        '_pmap_map_globals','_flush_mmu_tlb_region_asid_async',
         '_thor_vm_hw07_fb_prepare','_thor_vm_grid_init','_thor_vm_grid_paint',
         '_thor_vm_grid_stage','_thor_vm_hw09_post_rebind_gate','_thor_vm_hw09_pre_pmap_gate',
         '_arm_vm_auxkc_init','_thor_mem03_probe','_thor_mem03_reject','_thor_mem03_hex','_thor_mem03_glyph'}

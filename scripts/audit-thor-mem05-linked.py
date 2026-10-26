@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import struct
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,93 @@ def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def calls(rows,name):return p4.calls_to(rows,name)
 def one(rows,name):return p4.exactly_one(rows,name)
 
+def install_validated_terminal_CFG(macho,ins):
+    """Clang outlines noreturn assertions; prove their actual linked tails first."""
+    code=[(va,size,off,filesize) for n,va,size,off,filesize in macho.segments if n=='__TEXT_EXEC']
+    require(len(code)==1,'one executable segment required')
+    start,size,offset,filesize=code[0]
+    symbols=sorted({a for values in macho.symbols.values() for a in values if start<=a<start+filesize})
+    addresses=set(symbols);proven={};visiting=set();failed=set()
+    aliases={a:[] for a in addresses}
+    for name,values in macho.symbols.items():
+        for address in values:
+            if address in aliases:aliases[address].append(name)
+    def word_at(address):
+        require(start<=address<=start+filesize-4,'branch outside linked code')
+        return struct.unpack_from('<I',macho.data,offset+address-start)[0]
+    def target(address,word):
+        immediate=word&0x3ffffff
+        if immediate&(1<<25):immediate-=1<<26
+        return address+immediate*4
+    def prove(address):
+        if address in proven:return True
+        # Closed recursive fatal-call components have no returning base case.
+        # Every active ancestor still has all of its local branches checked before acceptance.
+        if address in visiting:return True
+        if address not in addresses or address in failed:return False
+        visiting.add(address)
+        pos=symbols.index(address);end=symbols[pos+1] if pos+1<len(symbols) else start+filesize
+        if not (0<end-address<=16384 and not (end-address)%4):
+            visiting.remove(address);failed.add(address);return False
+        words=[word_at(a) for a in range(address,end,4)]
+        queue=[address];seen=set();valid=True;children=set()
+        while queue and valid:
+            pc=queue.pop()
+            if pc in seen:continue
+            seen.add(pc)
+            if not address<=pc<end or (pc-address)%4:valid=False;break
+            w=word_at(pc);destinations=[]
+            if w&0xfffffc1f in [0xd65f0000,0xd61f0000] or w==0xd69f03e0:
+                valid=False;break
+            if w==0xd43fe000:continue # exact reviewed synchronous BRK #0xff00
+            if w&0xfc000000==0x94000000:
+                destination=target(pc,w)
+                labels=aliases.get(destination,[])
+                candidate=any('panic' in n or 'Assert' in n or 'assert' in n or 'OUTLINED_FUNCTION' in n or '.cold.' in n or
+                    n in ['_thor_entry09_reset','_thor_entry09_stop','_thor_entry09_fail',
+                          '___ubsan_handle_sub_overflow_minimal'] for n in labels)
+                if candidate and prove(destination):children.add(destination);continue
+                destinations=[pc+4]
+            elif w&0xfc000000==0x14000000:destinations=[target(pc,w)]
+            elif w&0xff000010==0x54000000 or w&0x7e000000==0x34000000:
+                immediate=(w>>5)&0x7ffff
+                if immediate&(1<<18):immediate-=1<<19
+                destinations=[pc+immediate*4,pc+4]
+            elif w&0x7e000000==0x36000000:
+                immediate=(w>>5)&0x3fff
+                if immediate&(1<<13):immediate-=1<<14
+                destinations=[pc+immediate*4,pc+4]
+            else:destinations=[pc+4]
+            for destination in destinations:
+                if address<=destination<end:queue.append(destination)
+                elif prove(destination):children.add(destination)
+                else:valid=False;break
+        visiting.remove(address)
+        if not valid:failed.add(address);return False
+        proven[address]={'start':hex(address),'bytes':len(words)*4,
+            'sha256':hashlib.sha256(b''.join(struct.pack('<I',w) for w in words)).hexdigest(),
+            'reachable_instructions':len(seen),'validated_noreturn_children':[hex(a) for a in sorted(children)],
+            'no_reachable_RET_or_indirect_tail':True}
+        return True
+    terminals=set()
+    for rows in ins.values():
+        for address,line in rows:
+            name=p4.callee(line)
+            if name and ('.cold.' in name or name in ['_thor_entry09_fail','___stack_chk_fail',
+                '___ubsan_handle_sub_overflow_minimal']):
+                destination=target(address,word_at(address))
+                require(prove(destination),'unproven fatal callee '+name+' at '+hex(destination))
+                terminals.add(address)
+    original=getattr(p4.successors,'_mem05_base',p4.successors)
+    def successors(rows):
+        edges=original(rows)
+        for i,(address,_) in enumerate(rows):
+            if address in terminals:edges[i]=[]
+        return edges
+    successors._mem05_base=original
+    p4.successors=successors
+    return list(proven.values())
+
 def verify_native_tail(rows):
     sequence=['_pmap_bootstrap','_thor_mem04_pmap_finish','_thor_mem05_vm_enter',
         '__disable_preemption','_patch_low_glo_static_region','__enable_preemption']
@@ -37,6 +125,9 @@ def verify_native_tail(rows):
         '_pmap_init_pte_page','_thor_mem05_l3_after'])):
         require(enter<a<b<c<d<indices[4],'per-table allocate/before/native/after order differs')
         p4.dominates(rows,enter,a);p4.dominates(rows,b,c);p4.dominates(rows,c,d)
+        zero=[i for i,n in p4.direct_calls(rows) if b<i<c and n in ['_bzero','_memset']]
+        require(len(zero)==1,'native L3 clear must occur between write guard and registration')
+        p4.dominates(rows,b,zero[0])
     returns=[i for i,(_,s) in enumerate(rows) if s.split()[0]=='ret']
     require(returns,'native arm_vm_init return absent')
     for i in returns:
@@ -128,6 +219,7 @@ def audit(kernel):
     events={n:v for n,v in events.items() if v}
     require(sorted(e['slot'] for v in events.values() for e in v)==list(range(16)),
         'linked active stages are not exactly 00-0F')
+    terminals=install_validated_terminal_CFG(macho,ins)
     tail=verify_native_tail(ins['_arm_vm_init']);caller=verify_caller(ins['_arm_init'])
     pop=verify_ptd_pop(ins['_ptd_alloc_unlinked'])
     finish=ins['_thor_mem05_vm_returned'];stage=one(finish,'_thor_vm_grid_stage')
@@ -147,17 +239,27 @@ def audit(kernel):
         try:test(changed)
         except (GateError,m4.GateError):mutations['remove'+target]=True
         else:raise GateError('missing compiled guard accepted: '+target)
+    bootstrap_mutations=m4.m3.mutation_rejections(ins['_thor_entry09_build_tables'])
     return {'schema':'thor-mem05-early-vm-machinecode-v1','result':'PASS_MEM05_BOUNDED_EARLY_VM_RETURN',
         'created_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'kernel_sha256':sha(kernel),
         'source_commit':subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip(),
         'auditor_sha256':sha(__file__),'source_checks':source,
+        'prepared_source_sha256':{name:sha(SOURCE/name) for name in [
+            'osfmk/arm64/arm_vm_init.c','osfmk/arm/arm_init.c','osfmk/arm/pmap/pmap.c',
+            'osfmk/arm/pmap/pmap_data.c','osfmk/kern/lock_group.c',
+            'osfmk/arm64/thor_entry09_vm.inc.c','osfmk/arm64/thor_entry09_early.inc.S',
+            'osfmk/arm64/thor_mem04_grid_contract.h','osfmk/arm64/thor_mem04_pmap_contract.h',
+            'osfmk/arm64/thor_mem03_fb_contract.h','osfmk/arm64/thor_mem05_vm_contract.h',
+            'osfmk/arm64/thor_mem05_vm.inc.c']},
         'checkpoint_contract':m4.checkpoint_contract_from_binary(binary,list(range(16))),
         'compiled_telemetry_arrays':arrays,'compiled_stage_sites':events,'display_geometry':display,
         'bootstrap_coverage':coverage,'high_alias':high,'diagnostics':diagnostics,'renderer':renderer,
         'grid_helpers':helpers,'retirement_boundary':retired,'native_tail':tail,'native_caller':caller,
         'native_PTD_pop':pop,'return_reset_continuation':bounded,'pmap_phase1':phase1,'pmap_phase2':phase2,
+        'validated_noreturn_CFG_helpers':terminals,
         'pmap_metadata_budget':budget,'native_PTD_geometry':native_geometry,'compile_configuration':configuration,
         'exact_CPU_write_proof':cpu,'guard_removal_mutations_rejected':mutations,
+        'bootstrap_mutations_rejected':bootstrap_mutations,
         'native_arm_vm_init_return_compiled':True,'bounded_after_native_VM_return':True,
         'pmap_map_globals_reached':False,'hardware_tested':False,'arm_vm_init_returned_on_phone':False,
         'phone_actions':0,'iOS_userspace_started':False,'full_VM_initialization_proven':False}

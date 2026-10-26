@@ -53,6 +53,7 @@ thor_mem08_log_common(void)
     thor_mem08_clock_state();
     thor_mem08_log_lock_state();
     thor_mem08_log_queue_state();
+    thor_mem08_stream_state();
     thor_mem08_log_counter_targets();
 }
 

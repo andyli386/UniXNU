@@ -7,7 +7,7 @@ paths=['osfmk/arm/arm_init.c','osfmk/arm64/thor_entry09_vm.inc.c',
  'osfmk/arm64/thor_entry09_early.inc.S','osfmk/arm64/thor_mem03_fb_contract.h',
  'osfmk/arm64/thor_mem04_grid_contract.h','osfmk/arm64/thor_mem07_contract.h',
  'osfmk/arm64/thor_mem07_startup.inc.c','libkern/os/log.c',
- 'libkern/os/log_queue.c','osfmk/kern/printf.c','bsd/kern/subr_log.c','osfmk/arm/rtclock.c']
+ 'libkern/os/log_queue.c','osfmk/kern/printf.c','bsd/kern/subr_log.c','osfmk/arm/rtclock.c','bsd/kern/subr_log_stream.c']
 assert not B.exists()
 for name in paths:
  p=B/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes((S/name).read_bytes())
@@ -65,7 +65,7 @@ update(log,'\tcounter_inc(&oslog_msgbuf_msgcount);\n}', '\tcounter_inc(&oslog_ms
 update(log,'\tcounter_inc(&oslog_p_total_msgcount);\n\n\tif (oslog == OS_LOG_DISABLED)',block('\tthor_mem08_log_dispatch_guard(oslog, fmt);\n')+'\tcounter_inc(&oslog_p_total_msgcount);\n\n\tif (oslog == OS_LOG_DISABLED)')
 update(log,'\t\t_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);\n\t}\n}', '\t\t_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);\n\t}\n'+block('\tthor_mem08_log_dispatch_done();\n')+'}')
 p=S/log;p.write_text(p.read_text()+'\n'+block('#include <arm64/thor_mem08_log.inc.c>\n'))
-for name,filename in [('osfmk/kern/printf.c','thor_mem08_printf_guard.inc.c'),('bsd/kern/subr_log.c','thor_mem08_msgbuf_guard.inc.c'),('libkern/os/log_queue.c','thor_mem08_queue_guard.inc.c'),('osfmk/arm/rtclock.c','thor_mem08_clock_guard.inc.c')]:
+for name,filename in [('osfmk/kern/printf.c','thor_mem08_printf_guard.inc.c'),('bsd/kern/subr_log.c','thor_mem08_msgbuf_guard.inc.c'),('libkern/os/log_queue.c','thor_mem08_queue_guard.inc.c'),('osfmk/arm/rtclock.c','thor_mem08_clock_guard.inc.c'),('bsd/kern/subr_log_stream.c','thor_mem08_stream_guard.inc.c')]:
  p=S/name;p.write_text(p.read_text()+'\n'+block((R/'scripts'/filename).read_text()))
 for filename in ['thor_mem08_log_contract.h','thor_mem08_startup.inc.c','thor_mem08_log.inc.c']:
  name='osfmk/arm64/'+filename;p=S/name;assert not p.exists();p.write_bytes((R/'scripts'/filename).read_bytes());paths.append(name)

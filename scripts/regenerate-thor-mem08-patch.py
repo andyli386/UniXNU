@@ -4,14 +4,16 @@ from pathlib import Path
 import difflib,shutil
 R=Path(__file__).resolve().parents[1];S=R/'.cache/xnu-work';B=R/'.cache/mem08-baseline'
 old=R.parents[2]/'worktrees/xnu/vm-mem07/.cache/xnu-work'
-clock='osfmk/arm/rtclock.c';p=B/clock
-if not p.exists():p.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(old/clock,p)
+for name in ['osfmk/arm/rtclock.c','bsd/kern/subr_log_stream.c']:
+ p=B/name
+ if not p.exists():p.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(old/name,p)
 def block(t):return '#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C\n'+t+'#endif\n'
 prefix=block('#include <arm64/thor_mem08_log_contract.h>\n')
 for name,guard in [('osfmk/kern/printf.c','thor_mem08_printf_guard.inc.c'),
  ('bsd/kern/subr_log.c','thor_mem08_msgbuf_guard.inc.c'),
  ('libkern/os/log_queue.c','thor_mem08_queue_guard.inc.c'),
- ('osfmk/arm/rtclock.c','thor_mem08_clock_guard.inc.c')]:
+ ('osfmk/arm/rtclock.c','thor_mem08_clock_guard.inc.c'),
+ ('bsd/kern/subr_log_stream.c','thor_mem08_stream_guard.inc.c')]:
  (S/name).write_text(prefix+(B/name).read_text()+'\n'+block((R/'scripts'/guard).read_text()))
 t=(B/'libkern/os/log.c').read_text()
 def replace(a,b):

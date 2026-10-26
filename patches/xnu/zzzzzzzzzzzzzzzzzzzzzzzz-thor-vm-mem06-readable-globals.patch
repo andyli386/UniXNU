@@ -1,0 +1,288 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -566,8 +566,8 @@
+ 	boot_progress_stage("arm_vm_init enter");
+ 	arm_vm_init(xmaxmem, args);
+ #if XNU_THOR_EARLY_C
+-	extern void thor_mem05_vm_returned(boot_args *) __attribute__((noreturn));
+-	thor_mem05_vm_returned(args);
++	extern void thor_mem06_vm_returned(boot_args *) __attribute__((noreturn));
++	thor_mem06_vm_returned(args);
+ #endif
+ 	boot_progress_stage("arm_vm_init returned");
+ 
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -8663,6 +8663,10 @@
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 	pte |= ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITEBACK);
+ 	pte |= ARM_PTE_SH(SH_OUTER_MEMORY);
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++	extern void thor_mem06_global_write_guard(uint64_t,uint64_t);
++	thor_mem06_global_write_guard((uint64_t)(uintptr_t)ptep,(uint64_t)pte);
++#endif
+ 	*ptep = pte;
+ 	FLUSH_PTE();
+ 	PMAP_UPDATE_TLBS(kernel_pmap, LOWGLOBAL_ALIAS, LOWGLOBAL_ALIAS + PAGE_SIZE, false, true);
+@@ -15002,3 +15006,18 @@
+         ptdp->va[i] != (va & ~ARM_TT_L2_OFFMASK)) thor_entry09_reset();
+ }
+ #endif
++
++#if defined(XNU_THOR_EARLY_C) && XNU_THOR_EARLY_C
++void thor_mem06_native_global_preflight(void);
++void
++thor_mem06_native_global_preflight(void)
++{
++    extern void thor_entry09_reset(void) __attribute__((noreturn));
++    if (PAGE_SIZE != 4096U || ARM_PGBYTES != 4096U ||
++        pmap_get_pt_ops(kernel_pmap) != &native_pt_ops ||
++        pmap_get_pt_attr(kernel_pmap) != &pmap_pt_attr_4k ||
++        native_pt_ops.flush_tlb_region_async != flush_mmu_tlb_region_asid_async ||
++        kernel_pmap->hw_asid != 0U || kernel_pmap->type == PMAP_TYPE_NESTED)
++        thor_entry09_reset();
++}
++#endif
+--- a/osfmk/arm64/thor_entry09_vm.inc.c
++++ b/osfmk/arm64/thor_entry09_vm.inc.c
+@@ -1,5 +1,6 @@
+ #include "thor_mem04_pmap_contract.h"
+ #include "thor_mem04_grid_contract.h"
++#include "thor_mem06_contract.h"
+ #include "thor_mem03_fb_contract.h"
+ /* ENTRY09 diagnostic only: observe original VM preparation, never install it.
+  * After arm_vm_physmap_init, phystokv already selects the future aperture.
+@@ -665,8 +666,8 @@
+ #define THOR_GRID_FB_START THOR_MEM03_FB_START
+ #define THOR_GRID_FB_END THOR_MEM03_FB_END
+ #define THOR_GRID_FB_PAGES THOR_MEM03_FB_PAGES
+-#define THOR_GRID_L3_START 0U
+-#define THOR_GRID_ALIAS (LOW_GLOBAL_BASE_ADDRESS + (0ULL << 12))
++#define THOR_GRID_L3_START 16U
++#define THOR_GRID_ALIAS (LOW_GLOBAL_BASE_ADDRESS + (16ULL << 12))
+ #define THOR_GRID_TOTAL_PIXELS (224U * 1440U)
+ #define THOR_GRID_TILE_WIDTH 328U
+ #define THOR_GRID_TILE_HEIGHT 42U
+@@ -732,7 +733,7 @@
+ {
+     uint32_t x=THOR_GRID_TILE_X0+(slot&3U)*THOR_GRID_TILE_STEP_X;
+     uint32_t y=THOR_GRID_TILE_Y0+(slot>>2)*THOR_GRID_TILE_STEP_Y;
+-    uint32_t fg=rgb==0x00202020U?0x00e0e0e0U:0x00101018U;
++    uint32_t fg=THOR_MEM06_GRID_FG;
+     static const char wait[8]="WAIT";
+     const char *label=thor_mem04_labels[slot];
+     const char *state=rgb==0x00202020U?wait:thor_mem04_states[slot];
+@@ -768,7 +769,7 @@
+     step=4ULL<<((ctr>>16)&15ULL);
+     for(uint32_t dy=0;dy<THOR_GRID_TILE_HEIGHT;dy++) {
+         volatile uint32_t *p=base+(uint64_t)(y+dy)*1440ULL+x;
+-        for(uint32_t dx=0;dx<THOR_GRID_TILE_WIDTH;dx++)p[dx]=rgb;
++        for(uint32_t dx=0;dx<THOR_GRID_TILE_WIDTH;dx++)p[dx]=thor_mem06_grid_background(dx,dy,rgb);
+     }
+     thor_mem04_grid_text(slot,rgb);
+     /* Flush after BOTH background and glyph stores, never before the text. */
+@@ -859,7 +860,7 @@
+         THOR_GRID_FB_END > 0xb8000000ULL + (1440ULL * 3200ULL * 4ULL) ||
+         THOR_GRID_FB_END - THOR_GRID_FB_START !=
+             THOR_GRID_FB_PAGES * ARM_PGBYTES ||
+-        THOR_GRID_L3_START != 0U ||
++        THOR_GRID_L3_START != 16U ||
+         THOR_GRID_L3_START + THOR_GRID_FB_PAGES > 384U ||
+         THOR_GRID_L3_START + THOR_GRID_FB_PAGES > THOR_HW07_L3_START ||
+         (THOR_GRID_ALIAS >> 48) != 0xffffULL ||
+@@ -917,7 +918,7 @@
+         l3[THOR_HW07_L3_START + i] =
+             (THOR_HW07_FB_START + i * ARM_PGBYTES) | leaf_flags;
+     /* Independent enlarged high-VA matrix alias in previously zero L3
+-     * slots 0..314, no new table allocation, no overlap with 480..499. */
++     * slots 16..330, preserving slot2 for native globals; no new table allocation, no overlap with 480..499. */
+     for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; ++i)
+         l3[THOR_GRID_L3_START + i] =
+             (THOR_GRID_FB_START + i * ARM_PGBYTES) | leaf_flags;
+@@ -1276,7 +1277,7 @@
+     thor_mem04_pmap_native_check(gThorMem04PmapStart,next);
+     for(uint32_t i=0;i<512U;i++) {
+         uint64_t expected=0;
+-        if(i<THOR_GRID_FB_PAGES)expected=(THOR_GRID_FB_START+i*ARM_PGBYTES)|leaf;
++        if(i>=THOR_GRID_L3_START && i<THOR_GRID_L3_START+THOR_GRID_FB_PAGES)expected=(THOR_GRID_FB_START+(i-THOR_GRID_L3_START)*ARM_PGBYTES)|leaf;
+         else if(i>=THOR_HW07_L3_START && i<THOR_HW07_L3_START+THOR_HW07_FB_PAGES)
+             expected=(THOR_HW07_FB_START+(i-THOR_HW07_L3_START)*ARM_PGBYTES)|leaf;
+         if(gThorHw07L3[i]!=expected)thor_entry09_reset();
+@@ -1369,3 +1370,4 @@
+ }
+ 
+ #include "thor_mem05_vm.inc.c"
++#include "thor_mem06_globals.inc.c"
+--- a/osfmk/arm64/thor_mem04_grid_contract.h
++++ b/osfmk/arm64/thor_mem04_grid_contract.h
+@@ -22,7 +22,7 @@
+  THOR_MEM04_COLOR_00, THOR_MEM04_COLOR_01, THOR_MEM04_COLOR_02, THOR_MEM04_COLOR_03, THOR_MEM04_COLOR_04, THOR_MEM04_COLOR_05, THOR_MEM04_COLOR_06, THOR_MEM04_COLOR_07, THOR_MEM04_COLOR_08, THOR_MEM04_COLOR_09, THOR_MEM04_COLOR_0A, THOR_MEM04_COLOR_0B, THOR_MEM04_COLOR_0C, THOR_MEM04_COLOR_0D, THOR_MEM04_COLOR_0E, THOR_MEM04_COLOR_0F
+ };
+ static const char thor_mem04_labels[16][16] = {
+- "PREVM", "TTBR1", "VBAR ROOT", "FB ALIAS", "TTBR0 OFF", "KVA PTRS", "REBIND OK", "AUX CALL", "AUX RETURN", "METADATA", "PRE PMAP", "PMAP CALL", "PMAP RETURN", "PMAP GUARD", "L3 CALL", "VM RETURN"
++ "PREVM", "TTBR1", "VBAR ROOT", "FB ALIAS", "TTBR0 OFF", "KVA PTRS", "REBIND OK", "AUX CALL", "AUX RETURN", "METADATA", "PRE PMAP", "PMAP CALL", "PMAP RETURN", "PMAP GUARD", "L3 CALL", "VM GLOBALS"
+ };
+ static const char thor_mem04_states[16][8] = {
+  "PASS", "PASS", "PASS", "PASS", "PASS", "PASS", "PASS", "CALL", "RETURN", "PASS", "PASS", "CALL", "RETURN", "PASS", "CALL", "PASS"
+--- a/osfmk/arm64/thor_mem05_vm.inc.c
++++ b/osfmk/arm64/thor_mem05_vm.inc.c
+@@ -137,8 +137,11 @@
+         thor_entry09_reset();
+ }
+ 
++static void thor_mem06_globals_begin(boot_args *args);
++static void thor_mem06_globals_finish(boot_args *args);
++
+ void __attribute__((noinline, noreturn))
+-thor_mem05_vm_returned(boot_args *args)
++thor_mem06_vm_returned(boot_args *args)
+ {
+     uint64_t freq, start, last, now, stall = 0, ttbr0, ttbr1, vbar, sp;
+     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
+@@ -167,7 +170,7 @@
+         ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITETHRU) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_PNX | ARM_PTE_NX;
+     for (uint32_t i = 0; i < 512U; i++) {
+         uint64_t expected = 0;
+-        if (i < THOR_GRID_FB_PAGES) expected = (THOR_GRID_FB_START + i * ARM_PGBYTES) | leaf;
++        if (i >= THOR_GRID_L3_START && i < THOR_GRID_L3_START + THOR_GRID_FB_PAGES) expected = (THOR_GRID_FB_START + (i-THOR_GRID_L3_START) * ARM_PGBYTES) | leaf;
+         else if (i >= THOR_HW07_L3_START && i < THOR_HW07_L3_START + THOR_HW07_FB_PAGES)
+             expected = (THOR_HW07_FB_START + (i - THOR_HW07_L3_START) * ARM_PGBYTES) | leaf;
+         if (gThorHw07L3[i] != expected || invalid_tte[i] != 0ULL) thor_entry09_reset();
+@@ -180,13 +183,16 @@
+         thor_mem04_ram_rw(pa);
+         thor_mem05_pmap_page_check(phystokv(pa), va);
+     }
+-    /* The diagnostic LOW_GLOBAL alias remains intact; pmap_map_globals is not reached. */
++    /* MEM06 preserves all aliases while reserving native low-global slot2. */
+     for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; i++)
+         if (!thor_hw07_writable_pa(THOR_GRID_ALIAS + i * ARM_PGBYTES,
+             THOR_GRID_FB_START + i * ARM_PGBYTES)) thor_entry09_reset();
+     for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
+         if (!thor_hw07_writable_pa(THOR_HW07_ALIAS + i * ARM_PGBYTES,
+             THOR_HW07_FB_START + i * ARM_PGBYTES)) thor_entry09_reset();
++    thor_mem06_globals_begin(args);
++    pmap_map_globals();
++    thor_mem06_globals_finish(args);
+     thor_vm_grid_stage(15U, THOR_MEM04_COLOR_0F);
+     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+     if (freq != 19200000ULL) thor_entry09_reset();
+--- /dev/null
++++ b/osfmk/arm64/thor_mem06_contract.h
+@@ -0,0 +1,21 @@
++/* Shared production/host MEM06 contracts. No memory grant is introduced. */
++#ifndef THOR_MEM06_CONTRACT_H
++#define THOR_MEM06_CONTRACT_H
++#define THOR_MEM06_GRID_BG 0x00080c12U
++#define THOR_MEM06_GRID_FG 0x00ffffffU
++#define THOR_MEM06_GRID_FIRST 16U
++#define THOR_MEM06_GLOBAL_SLOT 2U
++static uint32_t
++thor_mem06_grid_background(uint32_t x, uint32_t y, uint32_t color)
++{
++    return (x < 6U || y >= 39U) ? color : THOR_MEM06_GRID_BG;
++}
++static int
++thor_mem06_global_policy(uint32_t phase, uint64_t slot, uint64_t owned_slot,
++    uint64_t previous, uint64_t proposed, uint64_t expected)
++{
++    return phase == 1U && slot == owned_slot && previous == 0ULL &&
++        proposed == expected && (expected & 3ULL) == 3ULL &&
++        (expected & 0x0060000000000080ULL) == 0x0060000000000080ULL;
++}
++#endif
+--- /dev/null
++++ b/osfmk/arm64/thor_mem06_globals.inc.c
+@@ -0,0 +1,93 @@
++/* MEM06 validates the native debug low-global mapping as a bounded prerequisite.
++ * This is an explicit diagnostic call, not evidence of reaching machine_init. */
++static uint32_t gThorMem06GlobalsPhase;
++static uint64_t gThorMem06GlobalLeaf, gThorMem06AvailBefore;
++extern void thor_mem06_native_global_preflight(void);
++
++static uint64_t
++thor_mem06_expected_global(void)
++{
++    uint64_t value = (kvtophys((vm_offset_t)&lowGlo) & ~0xfffULL) |
++        AP_RONA | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AF | ARM_PTE_TYPE |
++        ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITEBACK) | ARM_PTE_SH(SH_OUTER_MEMORY);
++#if __ARM_KERNEL_PROTECT__
++    value |= ARM_PTE_NG;
++#endif
++    return value;
++}
++
++static void __attribute__((noinline))
++thor_mem06_globals_begin(boot_args *args)
++{
++    uint64_t before;
++    const uint64_t alias = LOW_GLOBAL_BASE_ADDRESS + 0x2000ULL;
++    if (args != thor_entry09_vm_args || gThorMem06GlobalsPhase ||
++        gThorGridMask != 0x7fffU || !kva_active ||
++        THOR_GRID_L3_START != THOR_MEM06_GRID_FIRST ||
++        gThorHw07L3[THOR_MEM06_GLOBAL_SLOT] != 0ULL ||
++        current_thread()->machine.preemption_count != 0U)
++        thor_entry09_reset();
++    thor_mem05_original_write((uint64_t)(uintptr_t)&gThorHw07L3[THOR_MEM06_GLOBAL_SLOT],8ULL);
++    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1" : "=r"(before) : "r"(alias) : "memory");
++    if (!(before & 1ULL)) thor_entry09_reset();
++    thor_mem06_native_global_preflight();
++    gThorMem06GlobalLeaf = thor_mem06_expected_global();
++    gThorMem06AvailBefore = avail_start;
++    gThorMem06GlobalsPhase = 1U;
++}
++
++void thor_mem06_global_write_guard(uint64_t slot, uint64_t value);
++void __attribute__((noinline))
++thor_mem06_global_write_guard(uint64_t slot, uint64_t value)
++{
++    uint64_t owned = (uint64_t)(uintptr_t)&gThorHw07L3[THOR_MEM06_GLOBAL_SLOT];
++    if (!thor_mem06_global_policy(gThorMem06GlobalsPhase,slot,owned,
++            gThorHw07L3[THOR_MEM06_GLOBAL_SLOT],value,gThorMem06GlobalLeaf) ||
++        gThorMem06GlobalLeaf != thor_mem06_expected_global() ||
++        avail_start != gThorMem06AvailBefore || gThorGridMask != 0x7fffU)
++        thor_entry09_reset();
++    gThorMem06GlobalsPhase = 2U;
++}
++
++static void __attribute__((noinline))
++thor_mem06_globals_finish(boot_args *args)
++{
++    uint64_t read_par, write_par, ttbr0, ttbr1, vbar, daif;
++    const uint64_t alias = LOW_GLOBAL_BASE_ADDRESS + 0x2000ULL;
++    const uint64_t fb_flags = ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_SH(SH_INNER_MEMORY) |
++        ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITETHRU) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_PNX | ARM_PTE_NX;
++    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
++    __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
++    __asm__ volatile("mrs %0, vbar_el1" : "=r"(vbar));
++    __asm__ volatile("mrs %0, daif" : "=r"(daif));
++    if (args != thor_entry09_vm_args || gThorMem06GlobalsPhase != 2U ||
++        gThorGridMask != 0x7fffU || !kva_active || avail_start != gThorMem06AvailBefore ||
++        first_avail != avail_start || gThorMem05Allocated != gThorMem05Registered ||
++        thor_mem05_ptd_remaining() != THOR_MEM05_INITIAL_PTDS - gThorMem05Allocated ||
++        current_thread()->machine.preemption_count != 0U || (daif & 0x3c0ULL) != 0x3c0ULL ||
++        (ttbr0 & TTBR_BADDR_MASK) != (invalid_ttep & TTBR_BADDR_MASK) ||
++        (ttbr1 & TTBR_BADDR_MASK) != (cpu_ttep & TTBR_BADDR_MASK) ||
++        vbar != (uint64_t)(uintptr_t)&LowExceptionVectorBase)
++        thor_entry09_reset();
++    for (uint32_t i = 0; i < 512U; i++) {
++        uint64_t expected = 0ULL;
++        if (i == THOR_MEM06_GLOBAL_SLOT) expected = gThorMem06GlobalLeaf;
++        else if (i >= THOR_GRID_L3_START && i < THOR_GRID_L3_START + THOR_GRID_FB_PAGES)
++            expected = (THOR_GRID_FB_START + (i-THOR_GRID_L3_START)*ARM_PGBYTES) | fb_flags;
++        else if (i >= THOR_HW07_L3_START && i < THOR_HW07_L3_START + THOR_HW07_FB_PAGES)
++            expected = (THOR_HW07_FB_START + (i-THOR_HW07_L3_START)*ARM_PGBYTES) | fb_flags;
++        if (gThorHw07L3[i] != expected || invalid_tte[i] != 0ULL) thor_entry09_reset();
++    }
++    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1" : "=r"(read_par) : "r"(alias) : "memory");
++    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1" : "=r"(write_par) : "r"(alias) : "memory");
++    if ((read_par & 1ULL) || !(write_par & 1ULL) ||
++        (read_par & 0x000ffffffffff000ULL) != (gThorMem06GlobalLeaf & 0x000ffffffffff000ULL))
++        thor_entry09_reset();
++    for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; i++)
++        if (!thor_hw07_writable_pa(THOR_GRID_ALIAS+i*ARM_PGBYTES,THOR_GRID_FB_START+i*ARM_PGBYTES))
++            thor_entry09_reset();
++    for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
++        if (!thor_hw07_writable_pa(THOR_HW07_ALIAS+i*ARM_PGBYTES,THOR_HW07_FB_START+i*ARM_PGBYTES))
++            thor_entry09_reset();
++    gThorMem06GlobalsPhase = 3U;
++}

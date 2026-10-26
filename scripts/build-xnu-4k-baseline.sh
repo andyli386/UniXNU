@@ -35,7 +35,11 @@ fi
 # ENTRY10G plus the three audited VM patches. Avoid replaying historically
 # overlapping patches and changing unrelated compilation inputs.
 if [ "$THOR_XNU_PATCH_MODE" = prepared ]; then
-  if [ "${THOR_VM_STAGE:-hw06}" = mem05 ]; then
+  if [ "${THOR_VM_STAGE:-hw06}" = mem06 ]; then
+    VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzzzzz-thor-vm-mem06-readable-globals.patch"
+    grep -q 'thor_mem06_vm_returned(args)' .cache/xnu-work/osfmk/arm/arm_init.c
+    grep -q 'thor_mem06_global_write_guard' .cache/xnu-work/osfmk/arm/pmap/pmap.c
+  elif [ "${THOR_VM_STAGE:-hw06}" = mem05 ]; then
     VERIFY="$ROOT/patches/xnu/zzzzzzzzzzzzzzzzzzzzzzz-thor-vm-mem05-post-pmap-l3.patch"
     grep -q 'thor_mem05_vm_enter(args,dynamic_memory_begin)' .cache/xnu-work/osfmk/arm64/arm_vm_init.c
     grep -q 'thor_mem05_vm_returned(args)' .cache/xnu-work/osfmk/arm/arm_init.c

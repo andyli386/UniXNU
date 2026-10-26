@@ -137,8 +137,11 @@ thor_mem05_ptd_guard(uint32_t remaining, uint64_t head)
         thor_entry09_reset();
 }
 
+static void thor_mem06_globals_begin(boot_args *args);
+static void thor_mem06_globals_finish(boot_args *args);
+
 void __attribute__((noinline, noreturn))
-thor_mem05_vm_returned(boot_args *args)
+thor_mem06_vm_returned(boot_args *args)
 {
     uint64_t freq, start, last, now, stall = 0, ttbr0, ttbr1, vbar, sp;
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
@@ -167,7 +170,7 @@ thor_mem05_vm_returned(boot_args *args)
         ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITETHRU) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_PNX | ARM_PTE_NX;
     for (uint32_t i = 0; i < 512U; i++) {
         uint64_t expected = 0;
-        if (i < THOR_GRID_FB_PAGES) expected = (THOR_GRID_FB_START + i * ARM_PGBYTES) | leaf;
+        if (i >= THOR_GRID_L3_START && i < THOR_GRID_L3_START + THOR_GRID_FB_PAGES) expected = (THOR_GRID_FB_START + (i-THOR_GRID_L3_START) * ARM_PGBYTES) | leaf;
         else if (i >= THOR_HW07_L3_START && i < THOR_HW07_L3_START + THOR_HW07_FB_PAGES)
             expected = (THOR_HW07_FB_START + (i - THOR_HW07_L3_START) * ARM_PGBYTES) | leaf;
         if (gThorHw07L3[i] != expected || invalid_tte[i] != 0ULL) thor_entry09_reset();
@@ -180,13 +183,16 @@ thor_mem05_vm_returned(boot_args *args)
         thor_mem04_ram_rw(pa);
         thor_mem05_pmap_page_check(phystokv(pa), va);
     }
-    /* The diagnostic LOW_GLOBAL alias remains intact; pmap_map_globals is not reached. */
+    /* MEM06 preserves all aliases while reserving native low-global slot2. */
     for (uint32_t i = 0; i < THOR_GRID_FB_PAGES; i++)
         if (!thor_hw07_writable_pa(THOR_GRID_ALIAS + i * ARM_PGBYTES,
             THOR_GRID_FB_START + i * ARM_PGBYTES)) thor_entry09_reset();
     for (uint32_t i = 0; i < THOR_HW07_FB_PAGES; i++)
         if (!thor_hw07_writable_pa(THOR_HW07_ALIAS + i * ARM_PGBYTES,
             THOR_HW07_FB_START + i * ARM_PGBYTES)) thor_entry09_reset();
+    thor_mem06_globals_begin(args);
+    pmap_map_globals();
+    thor_mem06_globals_finish(args);
     thor_vm_grid_stage(15U, THOR_MEM04_COLOR_0F);
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     if (freq != 19200000ULL) thor_entry09_reset();

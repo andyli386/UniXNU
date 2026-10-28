@@ -1,0 +1,24 @@
+[os]
+name = "ios16.6.1-20G81"
+darwin = "22.6.0"
+xnu_version = "8796.141.3"
+xnu_revision = "1b191cb58250d0705d8a51287127505aa4bc0789"
+driverkit_tag = "xnu-8796.101.5"
+trustcache_tag = "xnu-8796.101.5"
+abi = ["IOGPUFamily", "IOHIDFamily", "IOMobileGraphicsFamily"]
+
+[ipsw]
+url = "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-44385/366890C4-D9B5-4938-B399-C19FB58DBEE0/iPad_Pro_HFR_16.6.1_20G81_Restore.ipsw"
+product = "iPad7,1"
+version = "16.6.1"
+build = "20G81"
+device_class = "j120ap"
+chip_id = 32785
+board_id = 12
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,AppOS", "Cryptex1,SystemTrustCache", "Cryptex1,SystemOS", "OS"]
+
+[kernel]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+
+[payload]
+text_fixups = []

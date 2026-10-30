@@ -1,0 +1,16 @@
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -3516,6 +3516,13 @@
+ memorystatus_thread_wake()
+ {
+ 	int thr_id = 0;
+ 	int active_thr = atomic_load(&active_jetsam_threads);
+ 
++	/* thor: jetsam_threads is allocated by memorystatus_init, but the VM
++	 * pressure path can reach this wake before that allocation (the device
++	 * is handed a small boot_args memory size, so pressure fires early). */
++	if (jetsam_threads == NULL) {
++		return;
++	}
++
+ 	/* Wakeup all the jetsam threads */

@@ -1,0 +1,30 @@
+diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
+index 8559a66..582e7f8 100644
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -1583,6 +1583,11 @@ IOService::setPlatform( IOPlatformExpert * platform)
+ 	gIOSystemStateNotificationService = IOSystemStateNotification::initialize();
+ 	gIOSystemStateNotificationService->attachToParent(platform, gIOServicePlane);
+ 	gIOSystemStateNotificationService->registerService();
++	/* thor: publish any IOResources values queued before platform
++	 * attachment. Without this, IOResources stays out of the registry
++	 * ("not registry member at registerService()") and the IOKit startup
++	 * waits forever. */
++	gIOResources->registerService();
+ 
+ 	static const char * keys[kCpuNumDelayTypes] = {
+ 		kIOPlatformMaxBusDelay,
+@@ -4910,6 +4915,13 @@ IOService::publishResource( const OSSymbol * key, OSObject * value )
+ 		return;
+ 	}
+ 
++	/* thor: IOMapper may publish before IOPlatformExpert::setPlatform
++	 * attaches IOResources. Keep the value; publish the service once it has
++	 * a parent. */
++	if (!gIOResources->inPlane(gIOServicePlane)) {
++		return;
++	}
++
+ 	gIOResourceGenerationCount++;
+ 	gIOResources->registerService();
+ }

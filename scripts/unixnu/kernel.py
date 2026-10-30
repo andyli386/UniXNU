@@ -2,6 +2,7 @@
 import os
 import platform
 import shlex
+import sys
 from pathlib import Path
 
 from . import components, ipsw, patches
@@ -136,7 +137,7 @@ def build_archives(ctx, env):
             script = executable if executable.is_absolute() else ctx.tree / 'scripts' / executable
             if not script.is_file():
                 raise Error(f'{label}: build script missing: {script}')
-            parts = ['python3' if executable.suffix == '.py' else 'bash', str(script), *parts[1:]]
+            parts = [env.get('PYTHON_COMMAND', sys.executable) if executable.suffix == '.py' else 'bash', str(script), *parts[1:]]
         log(f'kernel: {label}')
         run(parts, cwd=ctx.tree, env=env, log_file=ctx.logs / f'{label}.log')
         components.sync_outputs(ctx, ctx.modules)
@@ -168,7 +169,8 @@ def build(ctx, modules):
         env['UNIXNU_GENERATED_DIR'] = str(generated)
     env['JOBS'] = str(ctx.jobs)
     record = ctx.tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
-    if not record.is_file():
+    compile_db = ctx.tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/compile_commands.json'
+    if not record.is_file() and not compile_db.is_file():
         # The archive builders and the boot progress layer read compile records of the XNU build, which only an earlier
         # pass leaves behind. A first build from scratch therefore runs one pass without them; XNU_BOOTSTRAP makes it
         # skip the archive checks and link without the archives, so it stops at the link and only the records are
@@ -178,12 +180,12 @@ def build(ctx, modules):
         try:
             run(['bash', script], cwd=ctx.tree, env=subprocess_env, log_file=ctx.logs / 'kernel-bootstrap.log')
         except Error:
-            if not record.is_file():
+            if not record.is_file() and not compile_db.is_file():
                 raise
     storage = ctx.tree / 'build/storage-abi/include/IOKit/storage'
     if (ctx.tree / 'refer/IOStorageFamily').is_dir() and not storage.is_dir():
         log('kernel: prepare storage headers')
-        run(['python3', ctx.tree / 'scripts/prepare-storage-headers.py'], cwd=ctx.tree, env=env,
+        run([env.get('PYTHON_COMMAND', sys.executable), ctx.tree / 'scripts/prepare-storage-headers.py'], cwd=ctx.tree, env=env,
             log_file=ctx.logs / 'storage-headers.log')
     build_archives(ctx, env)
     run(['bash', script], cwd=ctx.tree, env=env, log_file=ctx.logs / 'kernel.log')
@@ -212,7 +214,7 @@ def prelink(ctx):
     # emit_prelink refuses to overwrite; a rebuild replaces the previous candidate and its record.
     for stale in (output, output.with_suffix('.json')):
         stale.unlink(missing_ok=True)
-    command = ['python3', ctx.tree / spec['tool'], '--kernel', kernel, '--prelinked', cache,
+    command = [os.environ.get('PYTHON_COMMAND', sys.executable), ctx.tree / spec['tool'], '--kernel', kernel, '--prelinked', cache,
                f'--slide={spec["slide"]}', '--output', output]
     for root in spec.get('roots', []):
         command += ['--root', root]

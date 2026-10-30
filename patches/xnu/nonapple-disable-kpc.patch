@@ -1,0 +1,25 @@
+diff --git a/config/MASTER b/config/MASTER
+index 07147cb..37350f8 100644
+--- a/config/MASTER
++++ b/config/MASTER
+@@ -611,8 +611,6 @@ options		CONFIG_DTRACE		#		    # <config_dtrace>
+ options		LOCK_STATS		#		    # <lock_stats>
+ 
+ # kernel performance tracing
+-options     KPERF                  # <kperf>
+-options     KPC                    # <kpc>
+ 
+ 
+ options     CONFIG_PERVASIVE_CPI    # <config_pervasive_cpi>
+diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
+index c40d57b..b9ba3c4 100644
+--- a/osfmk/conf/files.arm64
++++ b/osfmk/conf/files.arm64
+@@ -91,7 +91,6 @@ osfmk/OPTIONS/hi_res_clock	optional hi_res_clock
+ 
+ # Kernel performance monitoring
+ osfmk/arm64/perfmon_arm64.c optional config_perfmon
+-osfmk/arm64/kpc.c		optional kpc nos_arm_asm
+ osfmk/arm64/monotonic_arm64.c optional monotonic
+ 
+ osfmk/arm64/platform_tests.c			optional config_xnupost

@@ -1,0 +1,111 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1292,6 +1292,9 @@
+ 
+ #define REN_MAX_DEPTH   32
+ static unsigned char vc_rendered_char[ISO_CHAR_HEIGHT * ((REN_MAX_DEPTH / 8) * ISO_CHAR_WIDTH)];
++/* thor: integer font scale for the text console, set from the
++ * thor_console_scale boot argument (1..4). Only the 32bpp path is scaled. */
++static int vc_font_scale = 1;
+ 
+ #if defined(XNU_TARGET_OS_OSX)
+ #define CONFIG_VC_PROGRESS_METER_SUPPORT        1
+@@ -1540,10 +1543,45 @@
+ 	}
+ }
+ 
++/* thor: blit the 8x16 glyph with every source pixel repeated
++ * vc_font_scale times, honouring reverse and underline. The glyph comes from
++ * the same renderer the unscaled path uses, so the character set is unchanged. */
++static void
++vc_paint_char_32_scaled(unsigned int xx, unsigned int yy, unsigned char ch, int attrs)
++{
++	uint32_t glyph[ISO_CHAR_HEIGHT][ISO_CHAR_WIDTH];
++	uint32_t *base;
++	int row, col, s = vc_font_scale;
++
++	vc_render_char(ch, (unsigned char *)glyph, 32);
++	base = (uint32_t *)(vinfo.v_baseaddr +
++	    (yy * (ISO_CHAR_HEIGHT * s) * vinfo.v_rowbytes) +
++	    (xx * (ISO_CHAR_WIDTH * s) * 4));
++	for (row = 0; row < ISO_CHAR_HEIGHT * s; row++) {
++		uint32_t *store = (uint32_t *)(((unsigned char *)base) +
++		    (row * vinfo.v_rowbytes));
++		for (col = 0; col < ISO_CHAR_WIDTH * s; col++) {
++			uint32_t val = glyph[row / s][col / s];
++			if (attrs & ATTR_REVERSE) {
++				val = ~val;
++			}
++			if ((attrs & ATTR_UNDER) && row >= (ISO_CHAR_HEIGHT - 1) * s) {
++				val = ~val;
++			}
++			val = (vc_color_back & ~val) | (vc_color_fore & val);
++			*store++ = val;
++		}
++	}
++}
++
+ static void
+ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+     unsigned char ch_previous, int attrs_previous)
+ {
++	if (vc_font_scale > 1) {
++		vc_paint_char_32_scaled(xx, yy, ch, attrs);
++		return;
++	}
+ 	uint32_t *theChar;
+ 	uint32_t *theCharPrevious;
+ 	uint32_t *where;
+@@ -1740,7 +1778,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * ((ISO_CHAR_HEIGHT * vc_font_scale) >> 2);
+ 	rowline = vinfo.v_rowbytes >> 2;
+ 	rowscanline = vinfo.v_rowscanbytes >> 2;
+ 
+@@ -1751,7 +1789,7 @@
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+-		for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++		for (line = 0; line < ISO_CHAR_HEIGHT * vc_font_scale; line++) {
+ 			/*
+ 			 * Only copy what is displayed
+ 			 */
+@@ -1774,7 +1812,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * ((ISO_CHAR_HEIGHT * vc_font_scale) >> 2);
+ 	rowline = vinfo.v_rowbytes >> 2;
+ 	rowscanline = vinfo.v_rowscanbytes >> 2;
+ 
+@@ -1784,7 +1822,7 @@
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+-		for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++		for (line = 0; line < ISO_CHAR_HEIGHT * vc_font_scale; line++) {
+ 			/*
+ 			 * Only copy what is displayed
+ 			 */
+@@ -2777,8 +2815,14 @@
+ static void
+ vc_initialize(__unused struct vc_info * vinfo_p)
+ {
+-	vinfo.v_rows = vinfo.v_height / ISO_CHAR_HEIGHT;
+-	vinfo.v_columns = vinfo.v_width / ISO_CHAR_WIDTH;
++	uint32_t requested_scale = 0;
++
++	if (PE_parse_boot_argn("thor_console_scale", &requested_scale,
++	    sizeof(requested_scale)) && requested_scale >= 1 && requested_scale <= 4) {
++		vc_font_scale = (int)requested_scale;
++	}
++	vinfo.v_rows = vinfo.v_height / (ISO_CHAR_HEIGHT * vc_font_scale);
++	vinfo.v_columns = vinfo.v_width / (ISO_CHAR_WIDTH * vc_font_scale);
+ 	vinfo.v_rowscanbytes = ((vinfo.v_depth + 7) / 8) * vinfo.v_width;
+ 	vc_uiscale = vinfo.v_scale;
+ 	if (vc_uiscale > kMaxProgressData) {

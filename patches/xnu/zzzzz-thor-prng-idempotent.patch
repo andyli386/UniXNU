@@ -1,0 +1,20 @@
+diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
+index c52f0ab..172fe72 100644
+--- a/osfmk/prng/prng_random.c
++++ b/osfmk/prng/prng_random.c
+@@ -264,7 +264,14 @@ void
+ register_and_init_prng(struct cckprng_ctx *ctx, const struct cckprng_funcs *funcs)
+ {
+ 	assert(cpu_number() == master_cpu);
+-	assert(!prng_ready);
++	/* thor: the early source-corecrypto bootstrap registers this PRNG first;
++	 * the prelinked provider's own start registers again later with its own
++	 * context, which is the one the rest of the kernel uses. Allow the
++	 * re-registration instead of asserting; the later provider replaces the
++	 * global context and initializes its own generate slot. */
++	if (prng_ready) {
++		prng_ready = 0;
++	}
+ 
+ 	entropy_init();
+ 

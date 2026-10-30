@@ -1,9 +1,8 @@
-diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 --- a/iokit/KernelConfigTables.cpp
 +++ b/iokit/KernelConfigTables.cpp
-@@ -61,4 +61,48 @@
-     "     'IOProviderClass' = IOService;"
-     "     'IOExclaveProxy'  = 1:32;"
+@@ -56,4 +56,49 @@
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
+     "     'IOProbeScore'    = 0:32;"
      "   }"
 +#if defined(XNU_NATIVE_AES) && XNU_NATIVE_AES
 +    "   ,{"
@@ -40,6 +39,7 @@ diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 +    "   ,{"
 +    "     'IOClass'         = NativeUfs;"
 +    "     'IOProviderClass' = IOPlatformDevice;"
++    "     'IONameMatch'     = ufshc;"
 +    "     'IOProbeScore'    = 1000:32;"
 +    "   }"
 +    "   ,{"

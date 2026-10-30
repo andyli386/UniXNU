@@ -1,0 +1,28 @@
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+index 384118e..4616826 100644
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1012,6 +1012,11 @@ static void
+ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
+ {
+ 	if (!gc_buffer_size) {
++		/* thor: no scrollback buffer, so scroll the framebuffer directly
++		 * instead of returning; otherwise the console overwrites the bottom
++		 * row and never scrolls. */
++		gc_ops.scroll_down(num, top, bottom);
++		gc_clear_screen(vinfo.v_columns - 1, top + num - 1, top, bottom, 1);
+ 		return;
+ 	}
+ 
+@@ -1106,6 +1111,11 @@ static void
+ gc_scroll_up(int num, unsigned int top, unsigned int bottom)
+ {
+ 	if (!gc_buffer_size) {
++		/* thor: no scrollback buffer, so scroll the framebuffer directly
++		 * instead of returning; otherwise the console overwrites the bottom
++		 * row and never scrolls. */
++		gc_ops.scroll_up(num, top, bottom);
++		gc_clear_screen(0, bottom - num, top, bottom, 0);
+ 		return;
+ 	}
+ 

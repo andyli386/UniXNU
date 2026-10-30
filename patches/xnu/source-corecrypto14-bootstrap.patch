@@ -1,8 +1,8 @@
 diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
-index c52f0ab..412c167 100644
+index c52f0ab..172fe72 100644
 --- a/osfmk/prng/prng_random.c
 +++ b/osfmk/prng/prng_random.c
-@@ -420,3 +420,35 @@ random_bool_gen_bits(struct bool_gen * bg, unsigned int * buffer, unsigned int c
+@@ -420,3 +420,80 @@ random_bool_gen_bits(struct
  	}
  	return rbits;
  }
@@ -16,6 +16,7 @@ index c52f0ab..412c167 100644
 +extern struct mach_header_64 _mh_execute_header;
 +extern kern_return_t corecrypto_kext_start(kmod_info_t *, void *);
 +SECURITY_READ_ONLY_LATE(kern_return_t) source_corecrypto14_status = KERN_FAILURE;
++static boolean_t source_corecrypto14_done = FALSE;
 +
 +static void
 +source_corecrypto14_bootstrap(void)
@@ -27,14 +28,58 @@ index c52f0ab..412c167 100644
 +	};
 +	uint32_t mode = 0;
 +
++	if (source_corecrypto14_done) {
++		return;
++	}
++	source_corecrypto14_done = TRUE;
++
++	kprintf("thor: crypto bootstrap enter\n");
 +	if (PE_parse_boot_argn("fips_mode", &mode, sizeof(mode)) && mode != 0) {
 +		panic("source corecrypto verification requires complete default POST");
 +	}
 +	info.address = (vm_address_t)&_mh_execute_header;
 +	source_corecrypto14_status = corecrypto_kext_start(&info, NULL);
++	kprintf("thor: crypto bootstrap status %d\n", source_corecrypto14_status);
 +	if (source_corecrypto14_status != KERN_SUCCESS) {
 +		panic("source corecrypto initialization failed: %d", source_corecrypto14_status);
 +	}
 +}
-+STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST, source_corecrypto14_bootstrap);
++/* thor: run during the SYSCTL phase rather than EARLY_BOOT, so the source
++ * corecrypto provider registers its algorithms before PE_init_iokit and any
++ * trust-cache / AppleImage4 validation that needs them. */
++STARTUP(SYSCTL, STARTUP_RANK_LAST, source_corecrypto14_bootstrap);
++#else
++/* prelinked mode: the binary com.apple.kec.corecrypto kext is the only
++ * provider, but AppleImage4 starts before OSKext startup runs it. Start it
++ * early through its prelinked kmod_info so its algorithms are registered
++ * before AppleImage4 asks for them. */
++#include <kern/startup.h>
++#include <mach/kmod.h>
++
++static void
++prelinked_corecrypto_bootstrap(void)
++{
++	/* _PrelinkKmodInfo for com.apple.kec.corecrypto, rebased by the
++	 * 0x6044000 prelink slide. kmod_info->start (+0xb4) is a thunk that
++	 * loads the real start pointer from [kmod_info + 0xc8] and, when that
++	 * target is NULL, returns KERN_SUCCESS. We read the real start once,
++	 * then zero the thunk target so OSKext's later start of this kext
++	 * no-ops instead of re-running start and re-registering its fixed
++	 * sysctl slots (which would panic). We must NOT point kmod_info->start
++	 * into kernel space: validateKextMapping rejects a start pointer that
++	 * lies outside the kext's prelinked segments. */
++	uintptr_t kmod = 0xfffffff00da8f6c0ULL;
++	kmod_start_func_t *real_start = *(kmod_start_func_t **)(kmod + 0xc8);
++
++	kprintf("thor: prelinked corecrypto bootstrap kmod=%p start=%p\n",
++	    (void *)kmod, (void *)real_start);
++
++	*(kmod_start_func_t **)(kmod + 0xc8) = NULL;
++
++	if (real_start) {
++		real_start((kmod_info_t *)kmod, NULL);
++	}
++	kprintf("thor: prelinked corecrypto done\n");
++}
++STARTUP(SYSCTL, STARTUP_RANK_LAST, prelinked_corecrypto_bootstrap);
 +#endif

@@ -2,6 +2,8 @@
 """Compile the generic platform expert against the actual source-kernel ABI."""
 import argparse
 import json
+import shlex
+import os
 import tomllib
 from pathlib import Path
 import struct
@@ -33,7 +35,25 @@ if args.negative_verified_block and not args.verified_root:
     parser.error('The isolated input fault requires verified block mode')
 component = args.component
 recipe = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
-record = json.loads(recipe.read_text().strip().rstrip(','))
+if recipe.is_file():
+    record = json.loads(recipe.read_text().strip().rstrip(','))
+else:
+    database = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/compile_commands.json'
+    if not database.is_file():
+        raise SystemExit(f'compile record missing: {recipe} (run XNU with BUILD_JSON_COMPILATION_DATABASE=1)')
+    wanted = next((name for name in metadata.get('source_files', []) if name.endswith('.cpp')), runtime + '.cpp')
+    entries = [entry for entry in json.loads(database.read_text())
+               if Path(entry.get('file', '')).name == wanted]
+    if not entries:
+        # The generic record is intentionally taken from XNU's platform expert;
+        # the external driver's own filename is not part of XNU's database.
+        entries = [entry for entry in json.loads(database.read_text())
+                   if Path(entry.get('file', '')).name == 'IOPlatformExpert.cpp']
+    if not entries:
+        raise SystemExit(f'no compile command for {wanted} in {database}')
+    entry = entries[0]
+    record = {'directory': entry['directory'], 'file': entry['file'],
+              'arguments': shlex.split(entry['command'])}
 directory = 'GopFramebuffer' if runtime in ('NativeLegacyDisplay', 'NativeGOPPresenter') else 'AdrenoMetal' if runtime in ('NativeOfflineGPU', 'NativeOfflineAccelerator', 'NativeIOGPUProviderProbe') else identifier
 filename = next((name for name in metadata.get('source_files', []) if name.endswith('.cpp')), runtime + '.cpp')
 source = ROOT / 'drivers' / directory / filename
@@ -76,6 +96,8 @@ while index < len(arguments):
     elif not value.startswith('-W'):
         command.append(value)
     index += 1
+if component == 'NativeRamBlock' and os.environ.get('XNU_NATIVE_UFS', '0') != '1':
+    command.append('-DPONG_RAM_BLOCK_VOLATILE_ONLY=1')
 command.extend(['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
                 '-Wno-unnecessary-virtual-specifier', '-I', str(ROOT / '.cache/xnu-work/osfmk')])

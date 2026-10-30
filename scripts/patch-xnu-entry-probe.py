@@ -30,6 +30,7 @@ expected original instruction first, and the tool refuses a kernel that does
 not match. Offsets are specific to the kernel built by build-xnu-4k-baseline.sh.
 """
 import argparse
+import re
 import os
 import shutil
 import struct
@@ -45,11 +46,15 @@ AFTER_MMU_VA = 0xFFFFFFF00B9D2350    # mov x0, #0x300000
 PANIC_VA = 0xFFFFFFF00BF69B04      # _panic
 VINFO_VA = 0xFFFFFFF00C0A2970      # _vinfo
 PANIC_CAVE_END = 0xFFFFFFF00B9D0FF0
-CAVE_SIZE = 0x60
+CAVE_SIZE = 0x180   # must fit the largest cave body; probe caves are 0x400 apart
 CAVES = {1: 0xFFFFFFF00B9D0500, 2: 0xFFFFFFF00B9D0560, 3: 0xFFFFFFF00B9D05C0, 4: 0xFFFFFFF00B9D0620}
 TIMEBASE = 19200000
 
 PAINT = """
+  sub sp, sp, #48
+  stp x1, x2, [sp, #0]
+  stp x3, x4, [sp, #16]
+  stp x5, x6, [sp, #32]
   ldr x1, [{args}, #0x28]
   ldr x2, [{args}, #0x38]
   ldr x3, [{args}, #0x48]
@@ -66,16 +71,85 @@ PAINT = """
   subs x2, x2, #8
   b.hi 1b
   dsb sy
+  ldp x1, x2, [sp, #0]
+  ldp x3, x4, [sp, #16]
+  ldp x5, x6, [sp, #32]
+  add sp, sp, #48
 """
+
+# Once the kernel installs its own TTBR0 at _set_mmu_ttb the framebuffer is no
+# longer mapped, so any marker after that point must paint through the handoff's
+# identity table (Base + 0x6c3c000, reached from x20 = Base + 0x6bfc000) and put
+# the kernel's TTBR0 back. x7/x8 survive PAINT.
+PAINT_SWAP = """
+  mrs x7, ttbr0_el1
+  add x8, x20, #0x40000
+  msr ttbr0_el1, x8
+  isb
+"""
+PAINT_UNSWAP = """
+  msr ttbr0_el1, x7
+  isb
+"""
+
+
+# Inside C code there is no reliable boot_args pointer, so paint the band at the
+# fixed physical framebuffer: 0xb8000000, 5760 bytes per row, one 1/16th band
+# (200 rows) is 0x119400 bytes.
+PAINT_FIXED = """
+  sub sp, sp, #48
+  stp x1, x2, [sp, #0]
+  stp x3, x4, [sp, #16]
+  stp x5, x6, [sp, #32]
+  movz x1, #0x0000
+  movk x1, #0xb800, lsl #16
+  movz x2, #0x9400
+  movk x2, #0x0011, lsl #16
+  mov x4, #{band}
+  mul x5, x2, x4
+  add x1, x1, x5
+  movz w6, #{lo}
+  movk w6, #{hi}, lsl #16
+1:
+  stp w6, w6, [x1], #8
+  subs x2, x2, #8
+  b.hi 1b
+  dsb sy
+  ldp x1, x2, [sp, #0]
+  ldp x3, x4, [sp, #16]
+  ldp x5, x6, [sp, #32]
+  add sp, sp, #48
+"""
+
+# After the kernel installs its own V=P map the framebuffer is unmapped and the
+# boot_args pointer is no longer in a known register. That map starts at
+# bootstrap_pagetables (Base + 0x161000) and the handoff tables are at
+# Base + 0x6c3c000, so the handoff TTBR0 root is TTBR0 + 0x562b000.
+PAINT_SWAP_TTBR0 = """
+  mrs x7, ttbr0_el1
+  movz x8, #0xb000
+  movk x8, #0x0562, lsl #16
+  add x8, x7, x8
+  msr ttbr0_el1, x8
+  isb
+"""
+
+
+def paint(args, band, lo, hi, swap=False):
+    return (PAINT_SWAP if swap else "") + PAINT.format(args=args, band=band, lo=lo, hi=hi) + \
+        (PAINT_UNSWAP if swap else "")
+
+
+def paint_via_ttbr0(band, lo, hi):
+    return PAINT_SWAP_TTBR0 + PAINT_FIXED.format(band=band, lo=lo, hi=hi) + PAINT_UNSWAP
+
 
 SOURCES = {
     1: ".text\n.global _start\n_start:\n" + PAINT.format(args='x0', band=1, lo='0x00FF', hi='0xFF00') + "  b target\n",
-    2: ".text\n.global _start\n_start:\n" + PAINT.format(args='x20', band=2, lo='0x00FF', hi='0xFFFF')
+    2: ".text\n.global _start\n_start:\n" + paint('x20', 2, '0x00FF', '0xFFFF', swap=True)
        + "  msr SCTLR_EL1, x0\n  b target\n",
-    3: """.text
-.global _start
-_start:
-  mov x0, #0x300000
+    3: ".text\n.global _start\n_start:\n" + PAINT.format(args='x20', band=3, lo='0xFF00', hi='0x0000')
+       + """  mov x0, #0x300000
   mrs x1, cntpct_el0
   ldr x2, ={ticks}
   add x2, x1, x2
@@ -271,6 +345,44 @@ def load_segments(data):
         offset += size
 
 
+def find_caves(data, entry_va, count):
+    """Zero runs inside the entry segment, used as probe caves.
+
+    The original cave offsets were fixed for one kernel build; a different build keeps its
+    padding elsewhere. Each cave must be zero and long enough for PAINT plus a branch."""
+    base, size, fileoff, filesize = next(
+        (s for s in SEGMENTS if s[0] <= entry_va < s[0] + s[3]), (None,))[:4] if False else (None, None, None, None)
+    for vmaddr, vmsize, off, bytes_ in SEGMENTS:
+        if vmaddr <= entry_va < vmaddr + bytes_:
+            base, fileoff, filesize = vmaddr, off, bytes_
+            break
+    else:
+        raise SystemExit('Entry is not in a file-backed segment')
+    lo = fileoff
+    hi = fileoff + filesize
+    head = entry_va - base
+    caves = []
+    i = lo + head
+    while i < hi and len(caves) < count:
+        if data[i] == 0:
+            j = i
+            while j < hi and data[j] == 0:
+                j += 1
+            # A long run can host several caves at CAVE_SIZE spacing. Zero runs
+            # can start on an unaligned file offset, so align the cave itself:
+            # branch immediates and .inst slots require 4-byte alignment.
+            at = (i + 0x10 + 15) & ~15
+            while at + CAVE_SIZE <= j and len(caves) < count:
+                caves.append(base + (at - fileoff))
+                at += CAVE_SIZE
+            i = j
+        else:
+            i += 4
+    if len(caves) < count:
+        raise SystemExit(f'Only {len(caves)} zero cave(s) found, need {count}')
+    return {stage: caves[stage - 1] for stage in range(1, count + 1)}
+
+
 def unixthread_pc(data):
     """LC_UNIXTHREAD entry pc (arm64 thread state: flavor, count, x0..x28, fp, lr, sp, pc)."""
     offset = 32
@@ -299,6 +411,11 @@ def rebase(kernel, data):
         CAVES = {stage: va + delta for stage, va in CAVES.items()}
         PANIC_VA += delta
         VINFO_VA += delta
+    # Always lay the caves out from the kernel's own zero padding. The fixed
+    # offsets are 0x60 apart while a cave body is up to CAVE_SIZE, so keeping
+    # them makes one cave's tail overwrite the next cave's head and the probe
+    # silently jumps into another cave's code.
+    CAVES = find_caves(data, ENTRY_VA, len(CAVES))
     names = {name: va for va, name in kernel_symbols(kernel).items()}
     if '_start_first_cpu' in names:
         START_FIRST_CPU = names['_start_first_cpu']
@@ -348,9 +465,69 @@ def assemble(source, va, symbols, workdir):
     lld = shutil.which('ld.lld') or '/opt/homebrew/opt/llvm/bin/ld.lld'
     objcopy = shutil.which('llvm-objcopy') or '/opt/homebrew/opt/llvm/bin/llvm-objcopy'
     subprocess.run([clang, '--target=aarch64-none-elf', '-c', asm, '-o', obj], check=True)
-    subprocess.run([lld, f'-Ttext={va:#x}', *[f'--defsym={name}={value:#x}' for name, value in symbols.items()], '-e', '_start', obj, '-o', elf], check=True)
+    # Only the symbols the cave source names: a full kernel symbol table overflows argv.
+    used = [f'--defsym={name}={value:#x}' for name, value in symbols.items()
+            if re.search(rf'\b{re.escape(name)}\b', source)]
+    subprocess.run([lld, f'-Ttext={va:#x}', *used, '-e', '_start', obj, '-o', elf], check=True)
     subprocess.run([objcopy, '-O', 'binary', elf, binary], check=True)
     return binary.read_bytes()
+
+
+def displaced_instruction(word, addr):
+    """Re-emit one instruction for execution at a different address.
+
+    Everything that is not PC-relative is copied verbatim. BL is the only
+    PC-relative form accepted here and must be re-assembled against its
+    original callee (see install_mark)."""
+    if word >> 26 == 0b100101:
+        return "  bl callee\n"
+    return f"  .inst {word:#010x}\n"
+
+
+def install_mark(data, spec, workdir, symbols, caves):
+    """Replace one instruction with a branch to a cave that paints BAND, runs the
+    displaced instruction and returns. PC-relative instructions are refused: they
+    would resolve against the cave instead of their original address."""
+    parts = spec.split(':')
+    addr_s, band_s = parts[0], parts[1]
+    # boot_args live in x0 until `mov x20, x0`; earlier marks must read x0.
+    args_reg = parts[2] if len(parts) > 2 else 'x20'
+    # "ttbr0" keeps the paint inside C code: fixed framebuffer address and the
+    # handoff table derived from the kernel's TTBR0 instead of boot_args.
+    mode = parts[3] if len(parts) > 3 else ''
+    addr, band = int(addr_s, 0), int(band_s)
+    if band not in caves:
+        raise SystemExit(f'--mark-at {spec}: no cave slot for band {band}')
+    word = struct.unpack_from('<I', data, file_offset(addr))[0]
+    if (word & 0x9F000000) == 0x10000000:
+        raise SystemExit(f'--mark-at {spec}: adr/adrp cannot be displaced')
+    # bl is fine: the callee returns into the cave and the cave continues at ADDR+4.
+    if word >> 26 == 0b000101:
+        raise SystemExit(f'--mark-at {spec}: an unconditional branch cannot be displaced')
+    if (word & 0xFF000010) == 0x54000000 or (word & 0x7E000000) in (0x34000000, 0x36000000):
+        raise SystemExit(f'--mark-at {spec}: a conditional branch cannot be displaced')
+    cave = caves[band]
+    lo = '0x%04X' % (0xFF00 if band % 2 else 0x00FF)
+    hi = '0x%04X' % (0x0000 if band % 2 else 0xFFFF)
+    body = paint_via_ttbr0(band, lo, hi) if mode == 'ttbr0' else \
+        paint(args_reg, band, lo, hi, swap=addr >= 0xFFFFFFF0073D2288)
+    source = (".text\n.global _start\n_start:\n" + body
+              + displaced_instruction(word, addr)
+              + "  b target\n")
+    syms = {'target': addr + 4}
+    if word >> 26 == 0b100101:
+        # BL is PC-relative: re-assemble it against the original callee so the
+        # linker encodes a new offset from the cave, not the copied one.
+        imm = word & 0x03FFFFFF
+        if imm & 0x02000000:
+            imm -= 0x04000000
+        syms['callee'] = addr + (imm << 2)
+    code = assemble(source, cave, syms, workdir)
+    if len(code) > CAVE_SIZE or cave + len(code) > cave + CAVE_SIZE:
+        raise SystemExit(f'--mark-at {spec}: cave overflow')
+    if any(data[file_offset(cave):file_offset(cave) + CAVE_SIZE]):
+        raise SystemExit(f'--mark-at {spec}: cave {cave:#x} is not zero')
+    return addr, word, cave, code
 
 
 def main():
@@ -362,6 +539,8 @@ def main():
     parser.add_argument('--panic-screen', action='store_true', help='draw panic() messages on the screen')
     parser.add_argument('--no-reset', action='store_true', help='no reset probe at all')
     parser.add_argument('--occurrence', type=int, default=1, help='which call to SYMBOL (1 = first)')
+    parser.add_argument('--mark-at', action='append', default=[], metavar='ADDR:BAND',
+                        help='paint band BAND when ADDR is reached, then run the displaced instruction; repeatable')
     parser.add_argument('--in', dest='function', default='_arm_init', help='function that makes the call (default _arm_init)')
     args = parser.parse_args()
     if args.reset_before and not args.reset_after:
@@ -395,7 +574,21 @@ def main():
         sites.append((AFTER_MMU_VA, 3, {'target': AFTER_MMU_VA + 4}))
         description = f'stage 3 reset {args.reset_delay} s after the MMU is on'
 
+    if args.mark_at:
+        pool = find_caves(data, ENTRY_VA, 4 + len(args.mark_at))
+        # Every cave must come from the same 0x180-spaced pool, including the
+        # fixed stages, or cave bodies overlap and execute each other's code.
+        for stage in range(1, 5):
+            CAVES[stage] = pool[stage]
+        for index in range(len(args.mark_at)):
+            CAVES[5 + index] = pool[5 + index]
     with tempfile.TemporaryDirectory() as tmp:
+        marks = []
+        for index, spec in enumerate(args.mark_at):
+            addr, displaced, cave, code = install_mark(data, f'{spec}', Path(tmp), kernel_names, CAVES)
+            if len(code) > CAVE_SIZE:
+                raise SystemExit(f'--mark-at {spec}: cave code is too large')
+            marks.append((addr, displaced, cave, code))
         for site, stage, symbols in sites:
             source = RESET_BEFORE if (stage == 4 and args.reset_before) else SOURCES[stage].format(ticks=TIMEBASE * args.reset_delay)
             code = assemble(source, CAVES[stage], symbols, Path(tmp))
@@ -404,6 +597,9 @@ def main():
             data[file_offset(CAVES[stage]):file_offset(CAVES[stage]) + len(code)] = code
     for site, stage, _ in sites:
         struct.pack_into('<I', data, file_offset(site), branch(site, CAVES[stage]))
+    for addr, displaced, cave, code in marks:
+        data[file_offset(cave):file_offset(cave) + len(code)] = code
+        struct.pack_into('<I', data, file_offset(addr), branch(addr, cave))
     if args.panic_screen:
         # Right after the last probe cave in use, so the padding is shared as tightly as possible.
         PANIC_CAVE = max(CAVES[stage] for _, stage, _ in sites) + CAVE_SIZE

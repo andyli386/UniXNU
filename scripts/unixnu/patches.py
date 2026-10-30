@@ -1,6 +1,7 @@
 """Ordered XNU patch series and target-local source preparation."""
 import hashlib
 import json
+import os
 import shutil
 
 from .profiles import resolve_path
@@ -62,6 +63,38 @@ def prepare(ctx, modules):
                 raise Error(f'XNU patch {path}: {error}') from error
         # A fresh clone lacks the public headers newer xnu omits (TrustCache among them); archives compile against it before the kernel build.
         run(['python3', ctx.tree / 'scripts/prepare-xnu-source.py'], cwd=ctx.tree)
+        # A fresh checkout (and the header preparation above) stamps every file
+        # with "now", which looks newer than the previous build's objects and
+        # forces a full kernel rebuild even when one small patch changed. Age
+        # every file the patches did not touch so only the patched translation
+        # units recompile and the next build stays incremental.
+        patched = set()
+        for patch in selected:
+            for line in patch.read_text(errors='replace').splitlines():
+                if line.startswith('+++ b/'):
+                    patched.add(line[6:].strip())
+        epoch = 946684800  # 2000-01-01
+        for path in work.rglob('*'):
+            if not path.is_file() or '.git' in path.parts:
+                continue
+            if str(path.relative_to(work)) in patched:
+                continue
+            try:
+                os.utime(path, (epoch, epoch))
+            except OSError:
+                pass
+        # The generated SDK headers under .cache/fakeroot are also stamped
+        # "now" by prepare-xnu-source.py / make installhdrs; age them as well,
+        # otherwise every translation unit that includes them rebuilds.
+        fakeroot = ctx.tree / '.cache/fakeroot'
+        if fakeroot.is_dir():
+            for path in fakeroot.rglob('*'):
+                if not path.is_file():
+                    continue
+                try:
+                    os.utime(path, (epoch, epoch))
+                except OSError:
+                    pass
         stamp.write_text(json.dumps(signature, indent=2) + '\n')
     patch_list = ctx.work / 'xnu-patches.list'
     patch_list.write_text(''.join(str(path) + '\n' for path in selected))

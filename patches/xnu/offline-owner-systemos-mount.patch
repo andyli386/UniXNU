@@ -1,13 +1,13 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -183,7 +183,7 @@
+@@ -181,6 +181,8 @@
+ #include <IOKit/IOBSD.h>
  
  #include "kern_exec_internal.h"
- 
--#include <CodeSignature/Entitlements.h>
++
 +#include <CoreEntitlements/CoreEntitlements.h>
  
- #include <mach/exclaves.h>
+ extern boolean_t vm_darkwake_mode;
  
 @@ -7013,8 +7013,256 @@
   *		word width of the kernel. Once the self-exec completes, the

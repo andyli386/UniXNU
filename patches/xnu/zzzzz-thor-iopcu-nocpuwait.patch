@@ -1,0 +1,22 @@
+diff --git a/iokit/Kernel/IOCPU.cpp b/iokit/Kernel/IOCPU.cpp
+index fd70a82..1bc800b 100644
+--- a/iokit/Kernel/IOCPU.cpp
++++ b/iokit/Kernel/IOCPU.cpp
+@@ -684,14 +684,9 @@ IOCPUInterruptController::registerInterrupt(IOService *nub,
+ 
+ 	IOUnlock(vector->interruptLock);
+ 
+-	IOTakeLock(vectors[0].interruptLock);
+-	if (enabledCPUs != numCPUs) {
+-		assert_wait(this, THREAD_UNINT);
+-		IOUnlock(vectors[0].interruptLock);
+-		thread_block(THREAD_CONTINUE_NULL);
+-	} else {
+-		IOUnlock(vectors[0].interruptLock);
+-	}
++	/* thor: single-CPU bring-up (cpus=1) never enables the remaining ADT CPUs,
++	 * so the stock wait for enabledCPUs == numCPUs would block forever. Install
++	 * the vector and return immediately, like pong. */
+ 
+ 	return kIOReturnSuccess;
+ }

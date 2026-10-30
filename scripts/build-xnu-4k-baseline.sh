@@ -4,6 +4,7 @@ set -euo pipefail
 trap 'echo "build-xnu-4k-baseline.sh: line $LINENO: $BASH_COMMAND failed" >&2' ERR
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
+PYTHON_COMMAND=${PYTHON_COMMAND:-python3}
 # Source versions come from feeds.toml through the unixnu driver; the defaults are the qualified ones.
 XNU_TAG=${UNIXNU_XNU_TAG:-xnu-10063.141.1}
 XNU_COMMIT=${UNIXNU_XNU_COMMIT:-d8b80295118ef25ac3a784134bcf95cd8e88109f}
@@ -52,12 +53,12 @@ for PATCH in "$ROOT"/patches/xnu/*.patch "$ROOT"/kits/XnuPrelink/patches/*.patch
 done
 fi
 export XNU_AVAILABILITY_PL=$ROOT/.cache/fakeroot/usr/local/libexec/availability.pl
-python3 scripts/prepare-xnu-source.py
+"${PYTHON_COMMAND}" scripts/prepare-xnu-source.py
 # A Linux host builds with upstream clang and GNU tools (scripts/linux): rewrite the few sources that assume
 # Apple's, and pass xnu's make what a Mac provides itself (host compiler, mig, memory and CPU counts).
 XNU_HOST_MAKE_ARGS=()
 if [ "$(uname -s)" = Linux ]; then
-  python3 scripts/linux/prepare-xnu.py source
+  "${PYTHON_COMMAND}" scripts/linux/prepare-xnu.py source
   export PLATFORM=iPhoneOS HOST_CC="$CLT_PREFIX/bin/xnu-host-cc" MIGCOM="$CLT_PREFIX/libexec/migcom"
   XNU_HOST_MAKE_ARGS=(TIGHTBEAMC=tightbeamc-not-supported BUILD_DSYM=0
     MEMORY_SIZE="$(( $(getconf _PHYS_PAGES) * $(getconf PAGE_SIZE) ))"
@@ -82,9 +83,9 @@ if [ "$BOOT_PROGRESS" = 1 ]; then
     echo 'Boot progress requires the audited UFS/owner-root, Virtio and source-corecrypto build' >&2
     exit 1
   fi
-  python3 scripts/build-boot-progress.py
+  "${PYTHON_COMMAND}" scripts/build-boot-progress.py
 fi
-python3 - "$BOOT_PROGRESS" <<'PY'
+"${PYTHON_COMMAND}" - "$BOOT_PROGRESS" <<'PY'
 from pathlib import Path
 import hashlib, sys
 mode = sys.argv[1]
@@ -112,10 +113,14 @@ copy_tree() {
 copy_tree refer/libplatform/include "$KERNEL_SDKROOT/usr/local/include"
 copy_tree refer/libplatform/private "$KERNEL_SDKROOT/usr/local/include"
 copy_tree refer/libplatform/private/platform "$KERNEL_SDKROOT/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform"
+# Age the freshly copied SDK headers so the incremental build only recompiles the
+# patched translation units; `cp -R` above refreshes every header timestamp and
+# would otherwise invalidate every object that includes them.
+find "$KERNEL_SDKROOT" -type f -exec touch -t 200001010000 {} +
 if [ ! -d refer/libdispatch/.git ]; then
   git clone --depth 1 --branch "$LIBDISPATCH_TAG" https://github.com/apple-oss-distributions/libdispatch.git refer/libdispatch
 fi
-python3 - <<'PY'
+"${PYTHON_COMMAND}" - <<'PY'
 from pathlib import Path
 import subprocess
 output = Path('.cache/fakeroot/usr/local/include/os')
@@ -143,7 +148,7 @@ if [ ! -f "$KERNEL_SDKROOT/usr/local/lib/kernel/libfirehose_kernel.a" ]; then
   bash scripts/build-firehose.sh
 fi
 if [ "$(uname -s)" = Linux ]; then
-  python3 scripts/linux/prepare-xnu.py libs
+  "${PYTHON_COMMAND}" scripts/linux/prepare-xnu.py libs
 fi
 # The baseline builds the kernel; `all` also checks the Apple kext export ABI.
 EXTRA_MAKE_ARGS=()
@@ -152,9 +157,8 @@ if [ "$ARM_DT_PLATFORM" != 0 ] && [ "$ARM_DT_PLATFORM" != 1 ]; then
   echo 'XNU_ARM_DT_PLATFORM must be 0 or 1' >&2
   exit 1
 fi
-if [ "${XNU_ARMCPU:-0}" = 1 ] && { [ "${XNU_SOURCE_CORECRYPTO14:-0}" != 1 ] || \
-     { [ "${XNU_ARMVIRT_PLATFORM:-0}" != 1 ] && [ "$ARM_DT_PLATFORM" != 1 ]; }; }; then
-  echo 'ArmCpu bring-up requires the real source provider and a real platform driver' >&2
+if [ "${XNU_ARMCPU:-0}" = 1 ] && [ "${XNU_ARMVIRT_PLATFORM:-0}" != 1 ] && [ "$ARM_DT_PLATFORM" != 1 ]; then
+  echo 'ArmCpu bring-up requires a real platform driver (ArmDTPlatform or ArmVirtPlatform)' >&2
   exit 1
 fi
 if [ "${XNU_SOURCE_PTHREAD:-0}" = 1 ] && [ "${XNU_SOURCE_CORECRYPTO14:-0}" != 1 ]; then
@@ -179,7 +183,11 @@ if [ "$CRYPTO_BOOTSTRAP_MODE" = prelinked ]; then
   # failure is suppressed, and no replacement crypto callbacks are supplied.
   EXTRA_MAKE_ARGS+=("prng_random.o_CFLAGS_ADD=-UXNU_SOURCE_CORECRYPTO14")
 else
-  EXTRA_MAKE_ARGS+=("prng_random.o_CFLAGS_ADD=")
+  # The xnu makefiles never read CFLAGS_EXTRA; only the per-object
+  # _CFLAGS_ADD variable reaches the compiler command line. Define the source
+  # provider entry here, or prng_random.o is built without the early
+  # corecrypto bootstrap and the seal step refuses the kernel.
+  EXTRA_MAKE_ARGS+=("prng_random.o_CFLAGS_ADD=-DXNU_SOURCE_CORECRYPTO14=1")
 fi
 if [ "${XNU_NATIVE_AES:-0}" = 1 ]; then
   if [ "$CRYPTO_BOOTSTRAP_MODE" != prelinked ] || [ "${XNU_SOURCE_CORECRYPTO14:-0}" != 1 ]; then
@@ -203,10 +211,6 @@ if [ "$NATIVE_RAM_BLOCK" != 0 ] && [ "$NATIVE_RAM_BLOCK" != 1 ]; then
   exit 1
 fi
 if [ "$NATIVE_RAM_BLOCK" = 1 ]; then
-  if [ "${XNU_NATIVE_AES:-0}" != 1 ]; then
-    echo 'NativeRamBlock requires the qualified original storage/AES prelink closure' >&2
-    exit 1
-  fi
   PERSONALITY_CFLAGS="$PERSONALITY_CFLAGS -DXNU_NATIVE_RAM_BLOCK=1"
 fi
 if [ "${XNU_NATIVE_UFS:-0}" = 1 ]; then
@@ -415,7 +419,7 @@ if [ "$OWNER_DATA_MOUNT" = 1 ] && [ "$OWNER_BOOT_MANIFEST" != 1 ]; then
   exit 1
 fi
 OWNER_DATA_HEADER=$ROOT/build/xnu/owner-data-volume.h
-python3 - "$OWNER_DATA_HEADER" "$OWNER_DATA_MOUNT" "$NATIVE_RAM_BLOCK" "${XNU_OWNER_DATA_VOLUME_UUID:-}" "${XNU_OWNER_CACHE_VOLUME_UUID:-}" <<'PY_DATA_UUID'
+"${PYTHON_COMMAND}" - "$OWNER_DATA_HEADER" "$OWNER_DATA_MOUNT" "$NATIVE_RAM_BLOCK" "${XNU_OWNER_DATA_VOLUME_UUID:-}" "${XNU_OWNER_CACHE_VOLUME_UUID:-}" <<'PY_DATA_UUID'
 from pathlib import Path
 import sys
 import uuid
@@ -565,11 +569,26 @@ fi
 if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ]; then
   EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_SOURCE_CORECRYPTO14=1"
 fi
-if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ] && [ "$BOOTSTRAP" = 0 ]; then
-  CRYPTO_ARCHIVE=$ROOT/build/corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a
-  test -f "$CRYPTO_ARCHIVE"
-  KERNEL_EXTRA_ARCHIVES="-L$KERNEL_SDKROOT/usr/local/lib/kernel -lfirehose_kernel $CRYPTO_ARCHIVE"
-  KERNEL_ARCHIVE_DEPENDENCIES=$CRYPTO_ARCHIVE
+if [ "$BOOTSTRAP" = 0 ]; then
+  # Component archives are independent of the crypto bootstrap mode. A
+  # prelinked Darwin kernel still needs the real ArmCpu/ArmDTPlatform and
+  # storage archives; source-corecrypto only contributes its own archive.
+  KERNEL_EXTRA_ARCHIVES="-L$KERNEL_SDKROOT/usr/local/lib/kernel -lfirehose_kernel"
+  KERNEL_ARCHIVE_DEPENDENCIES=
+  if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ]; then
+    CRYPTO_ARCHIVE=$ROOT/build/corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a
+    test -f "$CRYPTO_ARCHIVE"
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $CRYPTO_ARCHIVE"
+    KERNEL_ARCHIVE_DEPENDENCIES=$CRYPTO_ARCHIVE
+  fi
+  IO_STORAGE_ARCHIVE=$ROOT/build/io-storage-family/libIOStorageFamily.a
+  if [ -f "$IO_STORAGE_ARCHIVE" ]; then
+    # NativeRamBlock derives from IOBlockStorageDevice.  The public
+    # IOStorageFamily checkout is a kext project, so its base class is built
+    # as a small source archive for the embedded kernel link.
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES -Wl,-force_load,$IO_STORAGE_ARCHIVE"
+    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $IO_STORAGE_ARCHIVE"
+  fi
   if [ "$ADRENO_FIRMWARE_PROBE" = 1 ]; then
     ADRENO_PROBE_ARCHIVE=$ROOT/build/adreno-firmware-probe/libAdrenoFirmwareProbe.a
     test -f "$ADRENO_PROBE_ARCHIVE"
@@ -629,7 +648,7 @@ if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ] && [ "$BOOTSTRAP" = 0 ]; then
   if [ "$NATIVE_MOBILE_DISPLAY" = 1 ]; then
     MOBILE_DISPLAY_ARCHIVE=$ROOT/build/gop-framebuffer/libGopFramebuffer.late.a
     test -f "$MOBILE_DISPLAY_ARCHIVE"
-    python3 - "$MOBILE_DISPLAY_ARCHIVE" <<'PY_MOBILE_DISPLAY'
+    "${PYTHON_COMMAND}" - "$MOBILE_DISPLAY_ARCHIVE" <<'PY_MOBILE_DISPLAY'
 import hashlib, json, sys
 from pathlib import Path
 archive = Path(sys.argv[1])
@@ -643,7 +662,7 @@ PY_MOBILE_DISPLAY
   if [ "$NATIVE_LEGACY_DISPLAY" = 1 ]; then
     LEGACY_DISPLAY_ARCHIVE=$ROOT/build/native-legacy-display/libNativeLegacyDisplay.late.a
     test -f "$LEGACY_DISPLAY_ARCHIVE"
-    python3 - "$LEGACY_DISPLAY_ARCHIVE" "$ROOT" <<'PY_LEGACY_DISPLAY'
+    "${PYTHON_COMMAND}" - "$LEGACY_DISPLAY_ARCHIVE" "$ROOT" <<'PY_LEGACY_DISPLAY'
 import hashlib, json, sys
 from pathlib import Path
 archive=Path(sys.argv[1]);root=Path(sys.argv[2]);report=json.loads(archive.with_name('build-report.json').read_text())
@@ -671,7 +690,7 @@ PY_LEGACY_DISPLAY
   if [ "$NATIVE_OFFLINE_GPU" = 1 ]; then
     GPU_BROKER_ARCHIVE=$ROOT/build/native-offline-gpu/libNativeOfflineGPU.late.a
     test -f "$GPU_BROKER_ARCHIVE"
-    python3 - "$GPU_BROKER_ARCHIVE" "$ROOT" <<'PY_GPU_BROKER'
+    "${PYTHON_COMMAND}" - "$GPU_BROKER_ARCHIVE" "$ROOT" <<'PY_GPU_BROKER'
 import hashlib,json,sys
 from pathlib import Path
 archive=Path(sys.argv[1]);root=Path(sys.argv[2]);report=json.loads(archive.with_name('build-report.json').read_text())
@@ -698,7 +717,7 @@ PY_GPU_BROKER
     if [ "${XNU_NATIVE_VIRTIO_BLOCK:-0}" = 1 ]; then
       # Both transports import the same original class. Keep one exact alias
       # definition; link the real RAM transport object, not duplicate aliases.
-      python3 - "$VIRTIO_ARCHIVE" "$RAM_BLOCK_ARCHIVE" <<'PY_BINDINGS'
+      "${PYTHON_COMMAND}" - "$VIRTIO_ARCHIVE" "$RAM_BLOCK_ARCHIVE" <<'PY_BINDINGS'
 import json
 from pathlib import Path
 import sys
@@ -756,7 +775,7 @@ PY_BINDINGS
   EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=$KERNEL_EXTRA_ARCHIVES")
   EXTRA_MAKE_ARGS+=("XNU_EXTERNAL_KERNEL_ARCHIVES=$KERNEL_ARCHIVE_DEPENDENCIES")
 fi
-python3 - "${XNU_NATIVE_AES:-0}" "${XNU_NATIVE_AES_ARCHIVE:-$ROOT/build/software-aes/libSoftwareAES.a}" \
+"${PYTHON_COMMAND}" - "${XNU_NATIVE_AES:-0}" "${XNU_NATIVE_AES_ARCHIVE:-$ROOT/build/software-aes/libSoftwareAES.a}" \
   "${XNU_NATIVE_VIRTIO_BLOCK:-0}" "${XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE:-$ROOT/build/virtio-mmio-block/libVirtioMmioBlock.a}" \
   "$OWNER_ROOT_PROBE" "${XNU_VERIFIED_ROOT_ARCHIVE:-$ROOT/build/verified-root-xnu/libVerifiedRootProbe.a}" \
   "$NATIVE_RAM_BLOCK" "$ROOT/build/ram-block/libRamBlock.a" \
@@ -804,7 +823,13 @@ make -C .cache/xnu-work "${XNU_BUILD_TARGET:-build}" SDKROOT="${XNU_SDKROOT:-iph
   BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR="${XNU_BUILD_WERROR:-0}" MAKEJOBS=-j"${JOBS:-4}" \
   CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" ${XNU_HOST_MAKE_ARGS[@]+"${XNU_HOST_MAKE_ARGS[@]}"} \
   OBJROOT="$ROOT/build/xnu/ios-obj" SYMROOT="$ROOT/build/xnu/ios-sym" DSTROOT="$ROOT/build/xnu/ios-dst"
+# Darwin 22's makefiles emit the raw link as `.unstripped`; the UniXNU
+# prelink and audit tools use the stable `.unstripped.noctf` name.
+XNU_OBJECTS=$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837
+if [ -f "$XNU_OBJECTS/mach.development.bcm2837.unstripped" ] && [ ! -e "$XNU_OBJECTS/mach.development.bcm2837.unstripped.noctf" ]; then
+  ln -s mach.development.bcm2837.unstripped "$XNU_OBJECTS/mach.development.bcm2837.unstripped.noctf"
+fi
 if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ] && [ "$CRYPTO_BOOTSTRAP_MODE" = source ]; then
-  python3 scripts/seal-source-crypto-kernel.py \
+  "${PYTHON_COMMAND}" scripts/seal-source-crypto-kernel.py \
     build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
 fi

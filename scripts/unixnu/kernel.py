@@ -218,6 +218,8 @@ def prelink(ctx):
                f'--slide={spec["slide"]}', '--output', output]
     for root in spec.get('roots', []):
         command += ['--root', root]
+    for provided in spec.get('kernel_provided', []):
+        command += ['--kernel-provided', provided]
     if spec.get('early_security_init'):
         command += ['--early-security-init', spec['early_security_init']]
     command += spec.get('extra_args', [])

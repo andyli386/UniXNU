@@ -142,6 +142,21 @@ legacy_name = "NativeUfs"
 legacy_outputs = { "build/native-ufs/libNativeUfs.a" = "build/sheng-ufs/libShengUfs.a" }
 
 [[component]]
+id = "ThorUfs"
+kind = "driver"
+function = "SM8475 UFS block transport that publishes the stock iOS root partitions"
+scope = "board"
+path = "drivers/ThorUfs"
+hardware = ["Qualcomm SM8475 UFS host controller", "Qualcomm apps SMMU"]
+os_abi = ["ios16.6.1-20G81"]
+board_dependencies = ["thor GPT partition names", "SM8475 UFS/SMMU windows in the ADT"]
+verified_devices = []
+dependencies = []
+source_files = ["NativeUfs.cpp", "PongUfsTransport.cpp"]
+runtime_identifiers = ["NativeUfs", "NativeUfs.cpp", "org.blu-sharky.NativeUfs.Pong"]
+build_stage = "kernel"
+
+[[component]]
 id = "ShengHidInput"
 repository_id = 1426849181
 kind = "driver"

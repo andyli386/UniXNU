@@ -813,6 +813,25 @@ if not stamp.exists() or stamp.read_text() != identity:
     stamp.write_text(identity)
 PY
 EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_BOOT_PROGRESS=$BOOT_PROGRESS"
+# XNU 8796 never reads CFLAGS_EXTRA.  makedefs/MakeInc.def only folds
+# RC_NONARCH_CFLAGS into CFLAGS_GEN and SFLAGS_GEN, so every global -D set
+# above was silently dropped -- including -DXNU_NATIVE_PAN=1, which meant
+# __ARM_PAN_AVAILABLE__ was never defined and copyio never lifted PAN around
+# user copies.  Pass the same flags through the hook the makefiles read.
+# Deliberately minimal: only what was already meant to be global.  The
+# per-config feature switches (XNU_NATIVE_UFS, XNU_ARMCPU, ...) travel as
+# <obj>_CFLAGS_ADD, which do reach the compiler.
+GLOBAL_CFLAGS="-D__BUILDING_XNU_LIBRARY__=1 -DXNU_NATIVE_PAN=$NATIVE_PAN -DXNU_BOOT_PROGRESS=$BOOT_PROGRESS"
+if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ]; then
+  GLOBAL_CFLAGS="$GLOBAL_CFLAGS -DXNU_SOURCE_CORECRYPTO14=1"
+fi
+# make does not track compiler flags, so wipe the objects when they change.
+FLAGS_STAMP=$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/.global-cflags
+if [ "$(cat "$FLAGS_STAMP" 2>/dev/null)" != "$GLOBAL_CFLAGS" ]; then
+  rm -rf "$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
+  mkdir -p "$(dirname "$FLAGS_STAMP")"
+  printf '%s\n' "$GLOBAL_CFLAGS" > "$FLAGS_STAMP"
+fi
 make -C .cache/xnu-work "${XNU_BUILD_TARGET:-build}" SDKROOT="${XNU_SDKROOT:-iphoneos}" ARCH_CONFIGS=ARM64 \
   MACHINE_CONFIGS=BCM2837 KERNEL_CONFIGS=DEVELOPMENT \
   ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64 LARGE_MEMORY_DEFINE=-UARM_LARGE_MEMORY \
@@ -821,7 +840,8 @@ make -C .cache/xnu-work "${XNU_BUILD_TARGET:-build}" SDKROOT="${XNU_SDKROOT:-iph
   DEPLOYMENT_LINKER_FLAGS="-Wl,-ios_version_min,17.0" \
   RC_DARWIN_KERNEL_VERSION="$XNU_DARWIN" RC_ProjectSourceVersion="$XNU_VERSION" \
   BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR="${XNU_BUILD_WERROR:-0}" MAKEJOBS=-j"${JOBS:-4}" \
-  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" ${XNU_HOST_MAKE_ARGS[@]+"${XNU_HOST_MAKE_ARGS[@]}"} \
+  CFLAGS_EXTRA="$EXTRA_CFLAGS" RC_NONARCH_CFLAGS="$GLOBAL_CFLAGS" \
+  "${EXTRA_MAKE_ARGS[@]}" ${XNU_HOST_MAKE_ARGS[@]+"${XNU_HOST_MAKE_ARGS[@]}"} \
   OBJROOT="$ROOT/build/xnu/ios-obj" SYMROOT="$ROOT/build/xnu/ios-sym" DSTROOT="$ROOT/build/xnu/ios-dst"
 # Darwin 22's makefiles emit the raw link as `.unstripped`; the UniXNU
 # prelink and audit tools use the stable `.unstripped.noctf` name.

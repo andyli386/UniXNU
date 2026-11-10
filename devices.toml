@@ -3207,13 +3207,11 @@ record_state = "available"
 
 [[device]]
 name = "thor"
-repository = "SFZ97/UniXNU-thor"
-title = "Xiaomi 12S Ultra (thor): UniXNU UEFI bring-up"
-title_zh = "Xiaomi 12S Ultra (thor): UniXNU UEFI bring-up"
+repository = "UniXNU-thor-18"
+title = "Xiaomi 12S Ultra (thor): iPadOS 18"
+title_zh = "小米 12S Ultra（thor）：iPadOS 18"
 format = 2
 legacy_page = "link"
-repository_id = 1445230732
-revision = "18fcc01daa856b07c2f1478eac31478dd27f64dd"
 board = "thor"
 soc = "SM8475"
 os_profile = "ipados-18.7.10-22H374"

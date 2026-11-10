@@ -90,7 +90,7 @@ if [ "$BOOT_PROGRESS" = 1 ]; then
 fi
 python3 - "$BOOT_PROGRESS" <<'PY'
 from pathlib import Path
-import hashlib, sys
+import hashlib, os, sys
 mode = sys.argv[1]
 MACHINE_CONFIG = os.environ.get('XNU_MACHINE_CONFIG', 'BCM2837')
 out = Path(f'build/xnu/ios-obj/DEVELOPMENT_ARM64_{MACHINE_CONFIG}')
@@ -101,7 +101,7 @@ if not stamp.exists() or stamp.read_text() != identity:
                              ('bsd', ['bsd_init','kern_exec','kern_exit']), ('pexpert', ['pe_kprintf'])]:
         for name in names:
             (out / directory / 'DEVELOPMENT' / (name + '.o')).unlink(missing_ok=True)
-    (out / 'mach.development.${XNU_MACHINE_CONFIG_LOWER:-bcm2837}.unstripped').unlink(missing_ok=True)
+    (out / f'mach.development.{MACHINE_CONFIG.lower()}.unstripped').unlink(missing_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
 PY
@@ -811,7 +811,7 @@ identity = '|'.join(mode + ':' + state(mode, archive) for mode, archive in zip(s
 if not stamp.exists() or stamp.read_text() != identity:
     # Make does not track selection of an older alternative external archive.
     # Rebuild the conditional personality and relink when this input changes.
-    for relative in ('mach.development.${XNU_MACHINE_CONFIG_LOWER:-bcm2837}.unstripped',
+    for relative in ('mach.development.${XNU_MACHINE_CONFIG:-BCM2837,,}.unstripped',
                      'iokit/DEVELOPMENT/KernelConfigTables.cpo'):
         (directory / relative).unlink(missing_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
@@ -830,5 +830,5 @@ make -C .cache/xnu-work "${XNU_BUILD_TARGET:-build}" SDKROOT="${XNU_SDKROOT:-iph
   OBJROOT="$ROOT/build/xnu/ios-obj" SYMROOT="$ROOT/build/xnu/ios-sym" DSTROOT="$ROOT/build/xnu/ios-dst"
 if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ] && [ "$CRYPTO_BOOTSTRAP_MODE" = source ]; then
   python3 scripts/seal-source-crypto-kernel.py \
-    build/xnu/ios-obj/DEVELOPMENT_ARM64_${XNU_MACHINE_CONFIG:-BCM2837}/mach.development.${XNU_MACHINE_CONFIG_LOWER:-bcm2837}.unstripped
+    build/xnu/ios-obj/DEVELOPMENT_ARM64_${XNU_MACHINE_CONFIG:-BCM2837}/mach.development.${XNU_MACHINE_CONFIG:-BCM2837,,}.unstripped
 fi

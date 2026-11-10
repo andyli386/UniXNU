@@ -191,6 +191,11 @@ def build(ctx, modules):
         generated.mkdir(parents=True, exist_ok=True)
         env['UNIXNU_GENERATED_DIR'] = str(generated)
     env['JOBS'] = str(ctx.jobs)
+    # A board can override the machine config (e.g. PONG for Darwin 24 on SM8475).
+    machine_config = ctx.board.get('kernel', {}).get('machine_config')
+    if machine_config:
+        env['XNU_MACHINE_CONFIG'] = machine_config
+        env['XNU_MACHINE_CONFIG_LOWER'] = machine_config.lower()
     record = ctx.tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
     if not record.is_file():
         # The archive builders and the boot progress layer read compile records of the XNU build, which only an earlier

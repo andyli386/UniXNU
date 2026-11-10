@@ -17,6 +17,10 @@
 //
 STATIC CONST CHAR16  mFirmwareMarker[] = L"unixnu:firmware";
 
+// THOR: BLUE bar when the UniXNU menu starts (DXE + BDS complete).
+#include <thorPkg/Include/ThorDebugBar.h>
+#define ThorMenuStarted()  ThorDebugBar (THOR_DEBUG_BAR_BLUE, 1)
+
 EFI_STATUS
 EFIAPI
 UniXNUApplicationEntry (
@@ -27,6 +31,8 @@ UniXNUApplicationEntry (
   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
   UNIXNU_HOST             Host;
   EFI_STATUS                 Status;
+
+  ThorMenuStarted ();
 
   Host = UniXNUHostApplication;
   if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded)) &&

@@ -28,4 +28,5 @@
   UefiBootServicesTableLib
 
 [Protocols]
-  gEfiLoadedImageProtocolGuid   ## CONSUMES
+  gEfiLoadedImageProtocolGuid      ## CONSUMES
+  gEfiGraphicsOutputProtocolGuid   ## SOMETIMES_CONSUMES

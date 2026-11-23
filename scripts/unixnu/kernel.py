@@ -246,23 +246,34 @@ def build(ctx, modules):
         generated.mkdir(parents=True, exist_ok=True)
         env['UNIXNU_GENERATED_DIR'] = str(generated)
     env['JOBS'] = str(ctx.jobs)
-    record = ctx.tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
-    framework = ctx.tree / '.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A'
-    headers_ready = any((framework / directory / 'kern/clock.h').is_file()
-                        for directory in ('Headers', 'PrivateHeaders'))
-    if not record.is_file() or not headers_ready:
+    machine = ctx.board.get('kernel', {}).get('machine_config') or env.get('XNU_MACHINE_CONFIG') or 'BCM2837'
+    if not isinstance(machine, str) or not machine.isascii() or not machine.replace('_', 'A').isalnum():
+        raise Error('invalid XNU machine configuration')
+    env['XNU_MACHINE_CONFIG'] = machine
+    record = ctx.tree / f'build/xnu/ios-obj/DEVELOPMENT_ARM64_{machine}/osfmk/DEVELOPMENT/startup.o.json'
+    sdk = ctx.tree / '.cache/fakeroot'
+    framework = sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A'
+    header_target = sdk / '.xnu-headers-target'
+    expected_target = f"{env.get('UNIXNU_XNU_VERSION') or '10063.141.1'}:{machine}"
+
+    def headers_ready():
+        return (header_target.is_file() and header_target.read_text().strip() == expected_target
+                and any((framework / directory / 'kern/clock.h').is_file()
+                        for directory in ('Headers', 'PrivateHeaders')))
+    if not record.is_file() or not headers_ready():
         # The archive builders and the boot progress layer read compile records of the XNU build, which only an earlier
         # pass leaves behind. A first build from scratch therefore runs one pass without them; XNU_BOOTSTRAP makes it
         # skip the archive checks and link without the archives, so it stops at the link and only the records are
         # required of it.
         log('kernel: bootstrap pass for compile records and kernel headers')
         subprocess_env = {**env, 'XNU_BOOT_PROGRESS': '0', 'XNU_BOOTSTRAP': '1'}
+        failure = None
         try:
             run(['bash', script], cwd=ctx.tree, env=subprocess_env, log_file=ctx.logs / 'kernel-bootstrap.log')
-        except Error:
-            if not record.is_file() or not any((framework / directory / 'kern/clock.h').is_file()
-                                              for directory in ('Headers', 'PrivateHeaders')):
-                raise
+        except Error as error:
+            failure = error
+        if not record.is_file() or not headers_ready():
+            raise failure or Error(f'kernel bootstrap did not produce the compile record and headers for {machine}')
     # Revalidate the selected source and regenerate headers on every archive build.
     # A pre-existing directory can belong to a different OS profile/revision.
     if (ctx.tree / 'refer/IOStorageFamily').is_dir():
